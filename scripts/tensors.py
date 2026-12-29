@@ -60,6 +60,12 @@ def _dims(value):
     return isinstance(value, list) and all(type(i) is int and 0 <= i <= MAX_DIM for i in value)
 
 
+def _header_integer(text: str) -> int:
+    # Shape and offset literals are unsigned in Safetensors. int("-0") loses the sign.
+    require(not text.startswith("-"), "expected unsigned header integer")
+    return int(text)
+
+
 def read_header(f: BinaryIO, total: int) -> tuple[dict[str, Tensor], dict[str, str]]:
     """f may contain only a prefix, but total must be the full file size."""
     prefix = f.read(8)
@@ -69,14 +75,20 @@ def read_header(f: BinaryIO, total: int) -> tuple[dict[str, Tensor], dict[str, s
     header = f.read(n)
     require(len(header) == n and header.startswith(b"{"), "invalid header")
     # Decode bytes explicitly so UTF-16 and BOMs cannot bypass the format.
-    value = json.loads(header.decode("utf-8"), object_pairs_hook=_unique)
+    value = json.loads(header.decode("utf-8"), object_pairs_hook=_unique, parse_int=_header_integer)
     meta = value.pop("__metadata__", {})
     require(
         isinstance(meta, dict) and all(isinstance(v, str) for v in meta.values()),
         "metadata values must be strings",
     )
+    # Python accepts unpaired surrogate escapes in otherwise valid UTF-8 JSON.
+    # Re-encoding checks the decoded strings and preserves valid surrogate pairs.
+    for key, text in meta.items():
+        key.encode("utf-8")
+        text.encode("utf-8")
     fields, ranges = {}, []
     for key, desc in value.items():
+        key.encode("utf-8")
         require(
             isinstance(desc, dict) and desc.keys() == {"dtype", "shape", "data_offsets"},
             f"{key}: invalid descriptor",

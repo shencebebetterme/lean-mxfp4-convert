@@ -112,6 +112,8 @@ The JSON cap is 512 KiB. All dimensions are positive. The checker supports
 1–64 ranks and up to 2,048 weight coefficients on each side. The source and
 rank containers use the [same restricted Safetensors parser](layout.md#safetensors-command).
 Rank order and dimensions carry meaning. File metadata is digest-bound only.
+An unpaired Unicode surrogate in a tensor name or metadata, or a signed
+header dimension or offset such as `-0`, causes exit 2 before proof generation.
 Unknown envelope or probe fields, bad dtypes, invalid extents and duplicate
 keys are format errors. A validly encoded but wrong coverage, zero sign, bias
 owner, nonfinite value, coefficient or observation produces a refusal.

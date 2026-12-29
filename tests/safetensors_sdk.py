@@ -1,6 +1,7 @@
 """Optional interop check with the Rust Safetensors implementation."""
 
 import ctypes
+import io
 import sys
 import tempfile
 from pathlib import Path
@@ -11,6 +12,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mx
 import tensors as st
 
+
+def check_headers():
+    # An empty tensor makes every dimension and endpoint exactly zero.
+    base = br'{"__metadata__":{"k":"v"},"a":{"dtype":"U8","shape":[0],"data_offsets":[0,0]}}'
+    cases = [(True, base),
+             (False, base.replace(b"[0]", b"[-0]")),
+             (False, base.replace(b"[0,0]", b"[-0,0]")),
+             (False, base.replace(b"[0,0]", b"[0,-0]"))]
+    # Apply each spelling to a tensor name, metadata key and metadata value.
+    for key in (b'"a"', b'"k"', b'"v"'):
+        for text in (br'"\ud800"', br'"\udfff"', br'"\udc00\ud800"'):
+            cases.append((False, base.replace(key, text)))
+        for text in (br'"\ud800\udc00"', br'"\udbff\udfff"', br'"\\ud800"', '"分片"'.encode()):
+            cases.append((True, base.replace(key, text)))
+    for valid, header in cases:
+        raw = len(header).to_bytes(8, "little") + header
+        try:
+            sdk = dict(safetensors.deserialize(raw))
+        except safetensors.SafetensorError:
+            sdk = None
+        try:
+            fields, _ = st.read_header(io.BytesIO(raw), len(raw))
+        except ValueError:
+            fields = None
+        st.require((sdk is not None) == (fields is not None) == valid, repr(header))
+        if valid:
+            st.require(sdk.keys() == fields.keys(), "decoded tensor names differ")
+    print(f"Safetensors and the adapter agreed on {len(cases)} header boundaries")
+
+
+check_headers()
 with tempfile.TemporaryDirectory() as d:
     base = Path(d)
     st.require(mx.demo(base)[0] == 0, "demo failed")

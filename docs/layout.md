@@ -66,7 +66,10 @@ the original names, independent of the source's naming family.
 The Python adapter supports a restricted subset of Safetensors. It checks
 length, UTF-8 JSON object headers with unique keys, string metadata values,
 exact tensor descriptors and contiguous data intervals with no overlap or
-gaps. Its header limit is 16 MiB, rank limit 32 and dimension and offset limit
+gaps. Tensor names, metadata keys and values must decode to Unicode scalar
+values. Dimensions and offsets use unsigned integer literals, so even `-0`
+is a header error. Signed zeros in tensor data retain their original bits.
+Its header limit is 16 MiB, rank limit 32 and dimension and offset limit
 2⁶³ − 1. The supported types are BOOL, byte-aligned signed and unsigned
 integers up to 64 bits, BF16, F16, F32 and F64. Each selected tensor must use
 the exact dtype and shape above. There is no shard-index resolution,

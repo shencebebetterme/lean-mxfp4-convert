@@ -271,6 +271,34 @@ class ShardTests(unittest.TestCase):
             path.write_bytes(raw)
             self.cli(2, path)
 
+    def test_embedded_headers(self):
+        # Keep every tensor and probe intact while changing only the JSON header.
+        request, proof = self.work / "edited.json", self.work / "Proof.lean"
+        for side in ("source", "rank"):
+            obj = json.loads(self.good)
+            files, key = (obj, "source") if side == "source" else (obj["shards"], 0)
+            raw = base64.b64decode(files[key])
+            start = 8 + int.from_bytes(raw[:8], "little")
+            header = raw[8:start].rstrip()
+
+            def install(text):
+                padded = text + b" " * (-len(text) % 8)
+                files[key] = encode(len(padded).to_bytes(8, "little") + padded + raw[start:])
+                request.write_text(json.dumps(obj))
+
+            self.assertIn(b'"data_offsets":[0,', header)
+            for bad in (
+                header.replace(b'"data_offsets":[0,', b'"data_offsets":[-0,', 1),
+                br'{"__metadata__":{"\ud800":"x"},' + header[1:],
+                br'{"__metadata__":{"x":"\udfff"},' + header[1:],
+            ):
+                install(bad)
+                self.cli(2, request, "--write", proof)
+                self.assertFalse(proof.exists())
+            # A paired escape and a literal backslash are both legal JSON strings.
+            install(br'{"__metadata__":{"\ud800\udc00":"\\ud800"},' + header[1:])
+            self.assertTrue(self.cli(0, request)["accepted"])
+
 
 if __name__ == "__main__":
     unittest.main()
