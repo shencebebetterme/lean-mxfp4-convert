@@ -1,6 +1,6 @@
-# Lean Model Conversion
+# Lean MXFP4 Conversion · MXFP4 权重转换
 
-[English](README.md) · [布局与命令行约定](docs/layout.md) · [真实权重实验记录](examples/gpt_oss.json)
+[English](README.md) · [布局与命令行约定](docs/layout.md) · [真实权重实验记录](examples/gpt_oss.json) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
 
 本项目把 GPT-OSS 专家层中交错存储的 MXFP4 gate/up 投影拆成两段，并按块重排
 缩放因子。也可以单独校验其他转换器生成的文件，逐字节核对 FP4 权重、E8M0

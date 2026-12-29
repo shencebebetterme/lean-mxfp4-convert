@@ -1,6 +1,6 @@
-# Lean Model Conversion
+# Lean MXFP4 Conversion
 
-[中文说明](README.zh-CN.md) · [Layout and CLI](docs/layout.md) · [Real checkpoint experiment](examples/gpt_oss.json)
+[中文说明](README.zh-CN.md) · [Layout and CLI](docs/layout.md) · [Real checkpoint experiment](examples/gpt_oss.json) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
 
 Convert a GPT-OSS expert gate/up projection from interleaved MXFP4 rows into
 split rows with tiled scales. Check a candidate conversion against the original
