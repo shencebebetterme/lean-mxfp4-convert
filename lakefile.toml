@@ -1,4 +1,4 @@
-name = "lean-model-conversion"
+name = "lean-mxfp4-convert"
 version = "0.1.0"
 defaultTargets = ["ModelConversion", "mxraw"]
 

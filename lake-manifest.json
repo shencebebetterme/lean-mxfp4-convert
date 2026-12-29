@@ -1,6 +1,6 @@
 {"version": "1.3.0",
  "packagesDir": ".lake/packages",
  "packages": [],
- "name": "«lean-model-conversion»",
+ "name": "«lean-mxfp4-convert»",
  "lakeDir": ".lake",
  "fixedToolchain": false}
