@@ -1,0 +1,96 @@
+{
+  "affine_probes": [
+    {
+      "source_row": 0,
+      "target_row": 0,
+      "target_ticks": "580181435600200080205053705671164800532480"
+    },
+    {
+      "source_row": 1,
+      "target_row": 2880,
+      "target_ticks": "-2129997475741614312048993355219153119608832"
+    },
+    {
+      "source_row": 65,
+      "target_row": 2912,
+      "target_ticks": "1835398016579811837305576788835099790540800"
+    },
+    {
+      "source_row": 5759,
+      "target_row": 5759,
+      "target_ticks": "3834259175169269488997372154715235235659776"
+    }
+  ],
+  "coefficients": 16588800,
+  "expert": 0,
+  "layer": 0,
+  "model": "openai/gpt-oss-20b",
+  "revision": "6cee5e81ee83917806bbde320786a8fb61efebee",
+  "row_major_experiment": {
+    "changed_scales": 236900,
+    "rejection": {
+      "actual": 122,
+      "byte": 4,
+      "error": "byte_mismatch",
+      "expected": 121,
+      "expert": 0,
+      "field": "w13_scales",
+      "group": 0,
+      "layer": 0,
+      "ok": false,
+      "padding": false,
+      "row": 32,
+      "source_byte": 5760
+    }
+  },
+  "source_bytes_per_copy": 8824320,
+  "source_field_sha256": [
+    "3c6307b03710a5f771bfb13e32a4dc4658512407131700f307ea2239e56410a6",
+    "5182591f262b01a047a50e23c6dc1098b5d508ae0a77b48a4d17b566ed73bddc",
+    "92c3493791679a31f54cc10652f7d04d80ef88e5f51e57fbaf9b7b15706cfd1b"
+  ],
+  "sources": [
+    {
+      "header_bytes": 36216,
+      "path": "original/model.safetensors",
+      "ranges": [
+        [
+          3608955384,
+          3617249784
+        ],
+        [
+          3874376184,
+          3874894584
+        ],
+        [
+          53326648,
+          53338168
+        ]
+      ]
+    },
+    {
+      "header_bytes": 22248,
+      "path": "model-00000-of-00002.safetensors",
+      "ranges": [
+        [
+          703133288,
+          711427688
+        ],
+        [
+          968554088,
+          969072488
+        ],
+        [
+          212328,
+          223848
+        ]
+      ]
+    }
+  ],
+  "target_bytes": 9020160,
+  "target_field_sha256": [
+    "b381cc8672e98a4c797e76d480a466d8f9780480d1f9522ccbe3a5bf7f9a7dc5",
+    "e0b6e1db807db561bbf365d9debf37f31a8ea120a293de124162b8e32b15b81c",
+    "ae4b42450487f74537e673775c4a3f1467c31489049e92573e55caa01a7f2fe9"
+  ]
+}

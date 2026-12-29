@@ -29,6 +29,89 @@ E8M0 code 255 and BF16 all-ones exponents are rejected. Signed zero bits
 are compared exactly, even though positive and negative zeros tie in
 the mathematical interpretation.
 
+## Safetensors command
+
+Use `python3 scripts/mx.py` from the repository root after `lake build`.
+
+```sh
+python3 scripts/mx.py demo --out DIRECTORY
+python3 scripts/mx.py pack SOURCE TARGET [--layer N]
+python3 scripts/mx.py check SOURCE TARGET [--layer N] [--certificate Witness.lean]
+python3 scripts/mx.py probe SOURCE TARGET --expert E --row I [--layer N]
+python3 scripts/mx.py unpack TARGET RECOVERED
+```
+
+`N` defaults to zero. `I` is the interleaved source row and `E` is the expert
+index for a probe. Use nonnegative decimal indices. `SOURCE`, `TARGET` and
+`RECOVERED` are single [Safetensors](https://github.com/safetensors/safetensors)
+files. Use new paths in existing directories for file outputs. The adapter
+publishes them via a hard link from a temporary file on the same filesystem.
+The raw subprocess uses extra temporary disk for both projections.
+
+For a selected layer `N`, supply a complete set from one of these families.
+
+| Raw field | Original prefix `block.N.mlp.` | HF prefix `model.layers.N.mlp.experts.` | Target name |
+|---|---|---|---|
+| blocks.raw | mlp1_weight.blocks | gate_up_proj_blocks | w13_blocks |
+| scales.raw | mlp1_weight.scales | gate_up_proj_scales | w13_scales |
+| bias.raw | mlp1_bias | gate_up_proj_bias | w13_bias |
+
+The target must contain exactly those three tensors and five metadata
+keys. `profile` is `split-mxfp4-v1`. The other values are canonical decimal
+strings `layer=N`, `experts=E`, `width=H` and `groups=G`. Unrelated tensors
+are allowed in the source. Ambiguous naming families are rejected.
+`unpack` accepts only canonical targets and emits a three-tensor file using
+the original names, independent of the source's naming family.
+
+The Python adapter supports a restricted subset of Safetensors. It checks
+length, UTF-8 JSON object headers with unique keys, string metadata values,
+exact tensor descriptors and contiguous data intervals with no overlap or
+gaps. Its header limit is 16 MiB, rank limit 32 and dimension and offset limit
+2⁶³ − 1. The supported types are BOOL, byte-aligned signed and unsigned
+integers up to 64 bits, BF16, F16, F32 and F64. Each selected tensor must use
+the exact dtype and shape above. There is no shard-index resolution,
+re-quantization or automatic dtype conversion. The tool assumes stable local
+files and a trusted installation. The adapter and filesystem are outside
+the formal proof.
+
+### Deterministic fixture for independent readers
+
+`demo` produces `source.safetensors` and `target.safetensors` in the given
+directory with E = 3, H = 3, G = 5, P = 64, C = 8. It reports the result of
+a full `check` on layer 0. The field counts exclude container headers.
+
+```json
+{"ok":true,"mode":"check","layer":0,"experts":3,"width":3,"groups":5,
+ "rows":128,"groups_padded":8,"live_coefficients":2880,"target_bytes":52992}
+```
+
+For expert e and source row i the little-endian BF16 word is
+`0x3e80 + 16*(6*e+i)`. Group g has scale code
+`126 + ((e+2*i+g) % 3)`. Its lane k has E2M1 code
+`(2*(e+1)+3*i+g+k) % 16`. The magnitudes for the low three bits are
+0, ½, 1, 1½, 2, 3, 4, 6. The fourth bit selects the sign. Multiply the
+signed magnitude by `2^(scale−127)` for the exact value.
+
+### Failure diagnostics
+
+The adapter uses the same exit codes as the raw executable. Byte offsets in
+a mismatch are relative to their fields. `row` refers to the target row and
+`group` is null for a bias. A missing `source_byte` (JSON null) indicates
+padding. In the following example a weight nibble changed in expert 0.
+
+```json
+{"ok":false,"error":"byte_mismatch","layer":0,"field":"w13_blocks",
+ "byte":62,"expected":33,"actual":49,"expert":0,"row":0,"group":3,
+ "source_byte":62,"padding":false}
+```
+
+`--certificate` only writes a file when `check` finds a byte discrepancy.
+It runs Lean before exporting the theorem and adds the certificate path to
+the JSON. The certificate assumes the byte reads. Lean verifies the address
+relation, fill rule, differing values and implication that the checker rejects.
+It does not assert where the observations came from or that the mismatch is
+the first one.
+
 ## Raw command
 
 Build with Lean 4.35.0 using `lake build`. The files named above are

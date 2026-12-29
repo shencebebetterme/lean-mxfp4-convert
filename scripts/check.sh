@@ -6,3 +6,5 @@ lake --wfail build
 lake env lean -DwarningAsError=true tests/Examples.lean
 lake env lean -DwarningAsError=true tests/Audit.lean
 lake env leanchecker ModelConversion Main
+python3 -S tests/check.py
+lake env lean -DwarningAsError=true examples/GptOss.lean

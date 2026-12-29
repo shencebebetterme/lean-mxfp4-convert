@@ -1,0 +1,101 @@
+# Lean Model Conversion
+
+[English](README.md) · [布局与命令行约定](docs/layout.md) · [真实权重实验记录](examples/gpt_oss.json)
+
+本项目把 GPT-OSS 专家层中交错存储的 MXFP4 gate/up 投影拆成两段，并按块重排
+缩放因子。也可以单独校验其他转换器生成的文件，逐字节核对 FP4 权重、E8M0
+缩放因子、BF16 偏置和填充区。
+
+**一次校验通过，可以推出所有整数输入向量上的结论。** Lean 定理
+`accepted_mlp1` 证明，每个专家、每对有效行的 gate 和 up 仿射输出都与原始
+投影相同，即使目标端额外的填充列乘上任意整数也成立。计算采用精确算术。
+校验器还会发现某些不改变数值的差异，例如把正零改成负零。
+
+## 一个精确点积也会漏掉的错误
+
+准备 elan 管理的 Lean 4.35.0、Python 3.10 或以上版本，以及支持硬链接的本地
+文件系统。安装工具链后，默认构建与测试只需要 Lean 自带的库和 Python 标准库。
+
+```sh
+lake build
+work=$(mktemp -d)
+python3 examples/one_bit.py --out "$work"
+lake env lean "$work/Witness.lean"
+```
+
+示例把专家 0 第一行偏移 62 处的字节从 33 改为 49。这个字节的高四位存放第
+125 个位置的权重（从 0 计数），恰好该位置的测试输入为零。修改前后的精确点积
+相等，完整校验却会拒绝文件，并输出一段 Lean 证明。只要给定源和目标的这两个
+字节，Lean 内核就能重新计算地址，证明无论其余字节为何都必须拒绝。填充区错误
+只需要提供一个目标字节。文件来源和读出的字节是证明的外部前提。
+
+## 转换与校验 Safetensors
+
+```sh
+d=$(mktemp -d)
+python3 scripts/mx.py demo --out "$d"
+python3 scripts/mx.py pack "$d/source.safetensors" "$d/copy.safetensors"
+python3 scripts/mx.py check "$d/source.safetensors" "$d/copy.safetensors"
+python3 scripts/mx.py probe "$d/source.safetensors" "$d/copy.safetensors" --expert 2 --row 1
+python3 scripts/mx.py unpack "$d/copy.safetensors" "$d/recovered.safetensors"
+```
+
+`demo` 生成并校验一个包含三个专家的确定性样例，覆盖行、列两类填充。
+`check` 可以直接读取第三方按[本项目布局](docs/layout.md)生成的目标文件，
+无需再生成一份目标权重。添加 `--certificate Witness.lean` 后，遇到不匹配的
+字节时会导出并检查证明。输出文件必须是新路径。命令输出单个 JSON 对象，
+退出码 0 表示成功，1 表示不匹配，2 表示输入或文件操作错误。
+
+源文件可以包含无关张量。用 `--layer N` 指定层号，默认选择第 0 层。支持
+原始格式和 Hugging Face 格式的张量名称，三个字段须位于同一文件。
+`unpack` 在检查填充后用原始格式的名称恢复三个字段，省略其他张量及元数据。
+
+## 在 GPT-OSS 20B 上的实验
+
+[实验脚本](examples/gpt_oss.py) 读取
+[固定版本的两个权重文件](https://huggingface.co/openai/gpt-oss-20b/tree/6cee5e81ee83917806bbde320786a8fb61efebee)
+中第 0 层、第 0 个专家的投影。两个版本的 8,824,320 个源字节完全一致。
+我们转换了 16,588,800 个系数，用独立 Python 实现逐字节核对 9,020,160 个目标
+字节，逆转换后恢复原始投影，并用有理数计算独立核对了四个仿射输出。
+
+接着我们手动注入错误，把缩放因子按普通行主序写入声明为分块布局的目标张量。
+**529,920 个缩放因子中，有 236,900 个发生变化。** 首处偏差位于目标偏移 4，
+实际值 122，正确值 121。[两条 Lean 定理](examples/GptOss.lean) 证明，给定这些
+字节就能判定校验必定失败。如果 FP4 数据保持不变，这一组的每个权重都会变为
+原值的两倍。
+
+```sh
+# 可选联网测试。仅读取固定范围的约 17.7 MB 数据，并校验摘要。
+python3 examples/gpt_oss.py --fetch --compare
+```
+
+仓库只保存[实验记录](examples/gpt_oss.json)。脚本使用临时文件，并拒绝与所请求
+字节区间不一致的响应。
+
+## Lean 证明了什么
+
+| 模块 | 主要结论 |
+|---|---|
+| [Layout](ModelConversion/Layout.lean) | 物理布局的索引与反查互逆，每个源坐标映射到唯一的有效目标位置。 |
+| [Bytes](ModelConversion/Bytes.lean) | 字节数组构造与查找首个错误的实现满足逐点规格。 |
+| [Convert](ModelConversion/Convert.lean) | 保留有效字节并按规范填充可以唯一确定目标，逆转换恢复原始字段。 |
+| [Audit](ModelConversion/Audit.lean) | `audit_iff` 给出校验通过的充要条件，其中包括缩放因子和偏置的有限性。 |
+| [Witness](ModelConversion/Witness.lean) | `accepted_byte` 和 `reject_at` 把物理地址上的字节与校验结果联系起来。 |
+| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出精确 gate/up 结果，填充行的输出为零。 |
+
+证明从长度已知的字节数组开始。将结论用于磁盘文件时，需信任文件适配层、Lean
+编译器和运行时，以及证书中引用的字节读数。目标布局由本项目定义，采用
+[NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
+完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。
+
+## 验证
+
+```sh
+scripts/check.sh
+# 可选的双向互操作检查，需另行安装 Python 包 safetensors==0.8.0。
+python3 tests/safetensors_sdk.py
+```
+
+离线测试把构建警告视为错误，按 Lean 标准公理白名单检查证明依赖，用
+`leanchecker` 重放内核检查，在分块边界上与独立实现做差分测试，并覆盖格式损坏、
+权重改动和证书重放。GitHub 工作流仅支持手动触发。
