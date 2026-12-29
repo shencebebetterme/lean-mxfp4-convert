@@ -12,6 +12,10 @@ live row, even when the target multiplies extra padded columns by arbitrary
 finite values. The result uses exact arithmetic. The checker also detects changes
 that leave those outputs unchanged, such as a flipped zero sign.
 
+The [tensor-parallel loader check](#check-uneven-bf16-shards) also handles
+MXFP4 blocks split across ranks. It compares each transposed BF16 weight
+and the measured inputs and outputs of a Gloo reduction.
+
 [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
 
 ## What Lean proves
@@ -28,6 +32,8 @@ that leave those outputs unchanged, such as a flipped zero sign.
 | [Literal](ModelConversion/Literal.lean) | The kernel checks all six projection fields for acceptance, or a concrete pair of byte reads for rejection. |
 | [Image](ModelConversion/Image.lean) | Typed physical word tables yield exact field reads, closed rejection and group doubling. |
 | [Whole](ModelConversion/Whole.lean) | Checks on adjacent row intervals entail a complete byte audit with both kinds of padding. |
+| [Deploy](ModelConversion/Deploy.lean) | Uneven BF16 shards sum to the original affine map on every exact input. A separate theorem checks both observed reductions. |
+| [Repartition](ModelConversion/Repartition.lean) | Two accepted partitions of the same source have identical BF16 weight bytes after gathering, including the signs of zeros. |
 
 The file adapters, input digests, provenance, Lean compiler and runtime are
 trusted when applying the proofs to disk files. `check_pair.py` embeds both
@@ -39,6 +45,43 @@ as premises. The target profile is defined by this
 project and uses [NVIDIA's 128 × 4 scale tile](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/).
 It makes no claim of a full vendor ABI, GPU execution, rounded accumulation,
 routing, activation or end-to-end model equivalence.
+
+## Check uneven BF16 shards
+
+Three CPU processes load intervals of 21, 53 and 22 columns from a real
+GPT-OSS projection. Each reads the intersecting MXFP4 groups with Safetensors,
+calls Transformers to unpack and transpose, and applies its own input slice.
+Only rank 0 adds the bias. Gloo sums the partial results.
+
+In the [faulty run](examples/shards/misaligned.json), our loader rounded column
+21 down to the start of its byte. **99 of 192 BF16 words changed.** With
+an all-ones input, every rank's partial sums and both final outputs still
+matched the good run. A basis vector at column 21 changed both outputs.
+Rank 1 loaded +1/32 for its first coefficient instead of −3/64.
+
+```sh
+lake build
+out=$(mktemp -d)
+p=examples/shards
+python3 -S scripts/check_shards.py "$p/split.json" --write "$out/Proof.lean"
+python3 -S scripts/check_shards.py "$p/split.json" --verify "$out/Proof.lean"
+# Expected exit 1 for the checked refusal
+python3 -S scripts/check_shards.py "$p/misaligned.json" --write "$out/Failure.lean"
+```
+
+A second [accepted run](examples/shards/alternate.json) starts rank 1 inside
+the next group at column 33. Each request contains all four Safetensors
+files and both probes. The [offline checker](scripts/check_shards.py)
+proves equality for arbitrary integer vectors from the physical weights,
+with a specialization to finite BF16 inputs. The negative proof checks
+the 99 word differences, including one change of zero sign alone, and
+refutes universal equality. This is a local fault injection.
+
+See the [record format and CPU reproduction](docs/shards.md) for the
+exact arithmetic, trust assumptions, limits, three-process capture and
+320-window differential test. A replay needs only Lean and Python's
+standard library. Exit 0 means acceptance, 1 a proved refusal and 2 a
+malformed request, stale certificate or verification failure.
 
 ## Replay a real weight conversion offline
 
@@ -167,6 +210,7 @@ the bundled small requests against fresh extractions.
 scripts/check.sh
 # Optional independent replay with leanexport and Nanoda
 python3 -S tests/replay_pair.py
+python3 -S tests/replay_shards.py
 # Optional differential tests with Rust Safetensors, NumPy and ml_dtypes
 python3 -m venv .venv
 . .venv/bin/activate

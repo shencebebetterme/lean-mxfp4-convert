@@ -3,3 +3,5 @@ import ModelConversion.Witness
 import ModelConversion.Literal
 import ModelConversion.Image
 import ModelConversion.Whole
+import ModelConversion.Deploy
+import ModelConversion.Repartition

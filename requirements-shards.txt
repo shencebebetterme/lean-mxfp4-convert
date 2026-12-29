@@ -1,0 +1,5 @@
+# Optional capture, Linux x86-64 CPython 3.13.2. Install CPU PyTorch first.
+# python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0+cpu
+torch==2.8.0+cpu
+transformers==4.57.3
+safetensors==0.8.0

@@ -11,6 +11,9 @@
 投影相同，即使目标端额外的填充列乘上任意有限 BF16 值也成立。计算采用精确算术。
 校验器还会发现某些不改变数值的差异，例如把正零改成负零。
 
+[张量并行载入校验](#校验不等长的-bf16-分片)还支持多个 rank 共用一个 MXFP4
+分组。它逐项核对转置后的 BF16 权重，以及 Gloo 归约前后的实测值。
+
 [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
 
 ## Lean 证明了什么
@@ -27,6 +30,8 @@
 | [Literal](ModelConversion/Literal.lean) | 内核在正例中核对全部六个投影字段，在反例中核对具体差异位置的字节。 |
 | [Image](ModelConversion/Image.lean) | 用含长度的物理分块表核对字段读取、拒绝和权重倍增。 |
 | [Whole](ModelConversion/Whole.lean) | 合并连续行区间的核验结果，推出包含行列填充的完整字节审计。 |
+| [Deploy](ModelConversion/Deploy.lean) | 不等长的 BF16 分片求和后，对任意精确输入都与源仿射映射等价。另有定理核对两组实测归约结果。 |
+| [Repartition](ModelConversion/Repartition.lean) | 同一源投影的两种分片通过校验后，按列收集的 BF16 权重逐字节相同，包括零的符号。 |
 
 将结论用于磁盘文件时，需信任文件适配层、输入摘要、文件来源、Lean 编译器和运行时。
 `check_pair.py` 用小端整数表示两个投影。完整复验的范围为单个专家投影的源和目标
@@ -35,6 +40,37 @@
 目标布局由本项目定义，采用
 [NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
 完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。
+
+## 校验不等长的 BF16 分片
+
+三个 CPU 进程从真实 GPT-OSS 投影中分别载入 21、53、22 列。各个 rank 通过
+Safetensors 读取覆盖本段的 MXFP4 分组，调用 Transformers 解码并转置，再和对应
+的输入片段相乘。只有 rank 0 加偏置。Gloo 负责把各段结果求和。
+
+在[故障记录](examples/shards/misaligned.json)中，我们把列号 21 的起点向下取整到
+所在字节的开头，**192 个 BF16 字中有 99 个改变**。全 1 输入下，两行输出和各
+rank 的部分和都与正常运行一致。改用第 21 个坐标上的单位向量，两行输出均改变。
+rank 1 首个系数应为 −3/64，实际读成了 +1/32。
+
+```sh
+lake build
+out=$(mktemp -d)
+p=examples/shards
+python3 -S scripts/check_shards.py "$p/split.json" --write "$out/Proof.lean"
+python3 -S scripts/check_shards.py "$p/split.json" --verify "$out/Proof.lean"
+# 预期返回 1，同时写出通过内核检查的拒绝证书
+python3 -S scripts/check_shards.py "$p/misaligned.json" --write "$out/Failure.lean"
+```
+
+[第二个正例](examples/shards/alternate.json)让 rank 1 从下一组内的列号 33 开始。
+每份请求都包含完整的四个 Safetensors 文件和两组探针。[离线校验器](scripts/check_shards.py)
+从物理权重推出任意整数输入下的等价性，并给出有限 BF16 输入的推论。反例证书
+核对全部 99 处差异，其中一处仅改变零的符号，还证明全输入等价性不成立。裁切错误
+由本地代码注入。
+
+[记录格式和复现说明](docs/shards.zh-CN.md)列出精确算术模型、信任边界、规模限制、
+三进程采集命令与 320 个区间的差分测试。复验只依赖 Lean 和 Python 标准库。
+退出码 0 表示接受，1 表示已证明拒绝，2 表示格式、证书匹配或工具错误。
 
 ## 离线复验真实权重样本
 
@@ -143,6 +179,7 @@ Rust Safetensors、NumPy 与 ml_dtypes 对解码结果逐一核对，发现本�
 scripts/check.sh
 # 可选的 leanexport 与 Nanoda 独立复验
 python3 -S tests/replay_pair.py
+python3 -S tests/replay_shards.py
 # 可选的 Rust Safetensors、NumPy 和 ml_dtypes 差分测试
 python3 -m venv .venv
 . .venv/bin/activate

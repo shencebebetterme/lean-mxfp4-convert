@@ -20,6 +20,13 @@ open Lean
 #print axioms ModelConversion.accepted_recovers
 #print axioms ModelConversion.Target.genuine
 
+#print axioms ModelConversion.Deploy.sound
+#print axioms ModelConversion.Deploy.agrees_tiled
+#print axioms ModelConversion.Deploy.lane
+#print axioms ModelConversion.Deploy.reduction
+#print axioms ModelConversion.Deploy.separates
+#print axioms ModelConversion.Deploy.repartition
+
 run_cmd do
   let header := (← getEnv).header
   let mut checked : Nat := 0
