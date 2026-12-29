@@ -154,8 +154,8 @@ After `lake build`, use either input form. The first form supports the
 [paired checkpoint examples](../examples/pair/README.md).
 
 ```sh
-python3 -S scripts/check_pair.py [--emit-lean | --verify-lean FILE] REQUEST.json
-python3 -S scripts/check_pair.py [--emit-lean | --verify-lean FILE] SOURCE TARGET [--layer N]
+python3 -S scripts/check_pair.py [--row-words] [--emit-lean | --verify-lean FILE] REQUEST.json
+python3 -S scripts/check_pair.py [--row-words] [--emit-lean | --verify-lean FILE] SOURCE TARGET [--layer N]
 ```
 
 A request is a UTF-8 JSON object with unique keys, required nonnegative
@@ -175,7 +175,7 @@ of field or verdict. The kernel checks the independently extracted fields
 of both images. `extents` rules out nonzero high bits beyond their sizes.
 Fixed tensor dimensions restore any high zero bytes.
 
-On success, `Literal.accepted` derives the full byte audit from packed
+For a small projection, `Literal.accepted` derives the full byte audit from packed
 128-bit group and 16-bit bias comparisons, tiled scales, canonical padding
 and finiteness. On rejection, `Literal.rejected` derives a discrepancy at a
 specific physical slot. The theorem certifies rejection, irrespective of
@@ -190,8 +190,83 @@ input, including a nonfinite source, file errors, certificate mismatch and
 failed Lean replay. An old proof for a valid request with one added newline
 yields `certificate mismatch` on stderr and no stdout.
 
-Use modest projections. This mode holds the files and proof in memory and
-may exceed Lean's resource limits on large projections. A failed replay
+Both modes hold the files and proof in memory and may exceed Lean's resource limits on large projections. A failed replay
 never gives a validated result. Container parsing, hashing, the mapping
 to little-endian integers and the link to the original model remain external
 checks. Unselected tensors are covered by the request digests only.
+
+### Row and tile certificates
+
+If any selected field exceeds 65,536 bytes, the checker switches automatically
+to physical word tables. `--row-words` forces this representation on small
+fixtures. Use the same choice when verifying. The offline suite exercises
+both representations on the same real checkpoint excerpt.
+
+Each table concatenates spans of the input in file order. The kernel checks
+the lengths at every join and against the projection shape. The first byte
+of each word is its least significant byte. A packed-weight word is one
+physical row, a bias word is two bytes, a source scale word is one row and
+a target scale word is a complete 512-byte tile. The parser never splits the
+branches or transposes scale axes.
+
+[Image.lean](../ModelConversion/Image.lean) proves physical byte addressing.
+The checker computes bounds on every word, recomputes mismatch witnesses
+and checks the actual packed group before proving doubling. A lane with
+nonzero magnitude yields a separate proof of inequality. Doubling a group
+of zeros alone does not imply any coefficient changed.
+
+[Whole.lean](../ModelConversion/Whole.lean) proves acceptance from consecutive
+row checks. Every FP4 row is compared as one integer, including zero
+extension to the padded length. For each group of four scales the kernel
+selects a target tile and word, compares the four bytes and accounts for
+each padding code. A mask detects the E8M0 all-ones code only at aligned
+byte boundaries. The checker verifies finite BF16 biases and zero-padded
+rows. `Image.concat` joins subproofs only over adjacent intervals, producing
+a theorem for every physical row. `Image.accepted` derives the same byte-level
+audit used by `accepted_recovers` and `accepted_bf16`. Zero rows and non-live
+group positions are included.
+
+### Full expert replay
+
+Run the following after `lake build`. The first command that invokes Python
+requires network access. Omit `--save-full` to discard the local artifacts
+after comparison. The retained files use roughly 95 MiB of disk space.
+
+```sh
+work=$(mktemp -d)
+d="$work/expert"
+python3 -S examples/gpt_oss.py --fetch --compare --verify-full --save-full "$d"
+python3 -S scripts/check_pair.py --verify-lean "$d/tiled.lean" "$d/source.safetensors" "$d/tiled.safetensors"
+# Expect status 1, denoting a verified rejection.
+python3 -S scripts/check_pair.py --verify-lean "$d/row-major.lean" "$d/source.safetensors" "$d/row-major.safetensors"
+```
+
+The outer experiment compares two releases, checks the independent layout
+oracle, replays the accepting and rejecting certificates and compares both
+[recorded outcomes](../examples/full.json). It exits successfully only when
+the two expected statuses, 0 and 1, are obtained. The individual commands
+above use the standard 0/1/2 checker interface. To generate a fresh proof,
+replace `--verify-lean FILE` with `--emit-lean` and redirect stdout.
+
+The artifact files represent layer 0, expert 0, repacked into one-expert
+containers. They contain every selected coefficient, bias and scale. The
+full source and destination image digests cover these complete containers,
+including the headers. They do not attest to any unread portion of the
+original multi-expert checkpoints. The standalone [short proof](../examples/GptOss.lean)
+retains its observation premises. The full check computes those values.
+
+Optional independent checks on the retained files are available locally.
+
+```sh
+# Lean export and Nanoda. Regenerate, compare and compile only the generated proof.
+python3 -S tests/replay_pair.py --full "$d"
+# With the packages in requirements-sdk.txt
+python3 -W error tests/pair_sdk.py --full "$d"
+```
+
+The SDK test decodes both files with Rust Safetensors, NumPy and ml_dtypes.
+It checks every live lane against the expected exponent shift, all bias
+rows, zero padding and four exact rational affine probes per target. Only
+the tiled target must agree with the source on every lane. The intentionally
+incorrect target is compared to a separately reconstructed row-major scale
+matrix.

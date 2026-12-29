@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in range read of GPT-OSS 20B layer 0 expert 0. No tensor files retained."""
+"""Opt-in range read of GPT-OSS 20B layer 0 expert 0. Optional full kernel replay."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
+import check_pair
 import mx
 import tensors as st
 from reference import rearrange, ticks
@@ -141,6 +142,38 @@ def run(dirpath):
     }
 
 
+def full_proofs(directory, save=None):
+    """Replay each full projection pair before recording its proof digest."""
+    source = (directory / "source").read_bytes()
+    if save is not None:
+        save.mkdir()
+        (save / "source.safetensors").write_bytes(source)
+    records = {}
+    for name, filename, status in (("tiled", "packed", 0), ("row-major", "row_major", 1)):
+        print(f"Replaying all six fields for {name}", file=sys.stderr, flush=True)
+        target = (directory / filename).read_bytes()
+        raw = check_pair.bundle(source, target, 0)
+        code, report, proof = check_pair.regenerate(raw)
+        st.require(code == status, f"unexpected native status for {name}")
+        st.require(b"Image.sourceTables" in proof and b"Image.targetTables" in proof,
+                   "expected complete physical word tables")
+        if status == 0:
+            st.require(b"theorem outputs " in proof and b"theorem recovered " in proof,
+                       "positive certificate is incomplete")
+        else:
+            st.require((report["source_byte"], report["byte"], report["expected"],
+                        report["actual"]) == (5760, 4, 121, 122), "unexpected scale witness")
+            st.require(b"theorem doubled " in proof and b"theorem changed " in proof,
+                       "missing coefficient witness")
+        check_pair.replay(proof)
+        records[name] = dict(report, certificate_bytes=len(proof),
+                             certificate_sha256=sha256(proof).hexdigest(), exit_code=code)
+        if save is not None:
+            (save / f"{name}.safetensors").write_bytes(target)
+            (save / f"{name}.lean").write_bytes(proof)
+    return records
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -150,12 +183,27 @@ def main():
         help="download 17.7 MB of pinned checkpoint ranges",
     )
     parser.add_argument("--compare", action="store_true", help="compare to the recorded report")
+    parser.add_argument("--verify-full", action="store_true",
+                        help="also replay both full expert certificates in the Lean kernel")
+    parser.add_argument("--save-full", type=Path, metavar="NEW_DIRECTORY",
+                        help="retain two full proofs and three Safetensors images locally")
     args = parser.parse_args()
+    if args.save_full is not None and not args.verify_full:
+        parser.error("--save-full requires --verify-full")
+    if args.save_full is not None and args.save_full.exists():
+        parser.error("--save-full requires a new directory")
     with tempfile.TemporaryDirectory() as path:
         result = run(Path(path))
+        if args.verify_full:
+            proofs = full_proofs(Path(path), args.save_full)
     if args.compare:
         saved = json.loads(Path(__file__).with_name("gpt_oss.json").read_text())
         st.require(result == saved, "result differs from recorded experiment")
+    if args.verify_full:
+        if args.compare:
+            saved = json.loads(Path(__file__).with_name("full.json").read_text())
+            st.require(proofs == saved, "full certificates differ from the recorded experiment")
+        result["full_certificates"] = proofs
     print(json.dumps(result, sort_keys=True, indent=2))
 
 

@@ -1,0 +1,40 @@
+{
+  "row-major": {
+    "actual": 122,
+    "byte": 4,
+    "certificate_bytes": 36327404,
+    "certificate_sha256": "6d61ed89cad20a856a7d88d403e8518e2cb69634a54e932d4d4d2be3b4cd03d2",
+    "error": "byte_mismatch",
+    "exit_code": 1,
+    "expected": 121,
+    "expert": 0,
+    "field": "w13_scales",
+    "group": 0,
+    "layer": 0,
+    "ok": false,
+    "padding": false,
+    "request_sha256": "220a535a45a573e1beb26d68eedc84aae14e829a0ae3ccaae768c11bbaa123bb",
+    "row": 32,
+    "source_byte": 5760,
+    "source_sha256": "62cb87aca9b84b2cab4e8d8daca66b369f8eb5f55732e835e03b8d986881d3f4",
+    "target_sha256": "4aedf193f7c60a889d46a975f9fb27f4c6e145bc757256c7621c683c5c5a9b69"
+  },
+  "tiled": {
+    "certificate_bytes": 36334262,
+    "certificate_sha256": "b47d20ef11a4578fae97806a1c677046e45d16a9966be4045ae7421864d216c6",
+    "exit_code": 0,
+    "experts": 1,
+    "groups": 90,
+    "groups_padded": 92,
+    "layer": 0,
+    "live_coefficients": 16588800,
+    "mode": "check",
+    "ok": true,
+    "request_sha256": "69657f2866ecd65754da4ee6685630b0a71182d6f7d5d69c2ebcd61f1c9d44e1",
+    "rows": 5760,
+    "source_sha256": "62cb87aca9b84b2cab4e8d8daca66b369f8eb5f55732e835e03b8d986881d3f4",
+    "target_bytes": 9020160,
+    "target_sha256": "3745142d882bf23df0172cdae0d974152f664fd0b3da45218a79853e2116d68b",
+    "width": 2880
+  }
+}

@@ -37,7 +37,7 @@ Both forms exit 0 for acceptance and 1 for a proved mismatch. Invalid input
 or failed verification exits 2. Adding a newline to either request invalidates
 its old proof with `certificate mismatch`. The checker only runs regenerated
 proof code. [Two-file mode](docs/layout.md#checking-both-images-in-the-kernel)
-also accepts your own small Safetensors projections.
+also accepts your own Safetensors projections. The full expert example below uses that mode.
 
 ## Try a failure that an exact dot product misses
 
@@ -95,22 +95,42 @@ The 8,824,320 source bytes matched between releases. We converted all
 independent Python implementation, recovered the original projection and
 compared four exact affine results against a rational arithmetic oracle.
 
-Then we deliberately stored the scales in row-major order while declaring
-the tiled layout. **236,900 of 529,920 scale bytes differed.** The first
-mismatch was at target scale byte 4, a 122 in place of 121.
-[Two short proofs](examples/GptOss.lean) show that these observed bytes force
-rejection and, given unchanged FP4 data, double every weight in that group.
-This error was injected locally.
+We deliberately wrote the scales in row-major order while declaring the
+tiled layout. The first discrepancy was at target scale byte 4. The kernel
+finds 121 at source scale byte 5,760 and 122 at target byte 4. It checks
+the unchanged 16-byte group at source offset 92,160 and target offset 47,104,
+proves that all 32 weights double and proves that lane 0 actually changes.
+This fault was injected locally.
+
+### Replay both full expert certificates
 
 ```sh
-# Optional network test. Downloads 17.7 MB of pinned ranges and checks digests.
-python3 examples/gpt_oss.py --fetch --compare
+# Optional network test. Fetches 17.7 MB of pinned ranges across two releases.
+python3 -S examples/gpt_oss.py --fetch --compare --verify-full
 ```
 
-The full projection stays in temporary files. This repository keeps the
-[report](examples/gpt_oss.json) and the small excerpt above. Run
-`python3 -S examples/pair_from_gpt_oss.py --fetch` to compare both bundled
-records against fresh extractions from the two pinned releases.
+The kernel checks the positive conversion over all 5,760 rows and proves
+exact source recovery and output equality for every finite BF16 vector.
+The negative proof recomputes the byte reads and the group comparison from
+the two complete projection images. Neither proof assumes the observed
+byte values. Each proof is about 35 MiB. Allow several minutes and a few
+GiB of RAM. The [full replay report](examples/full.json) records hashes for
+reproducibility. The script regenerates and checks both full proofs before
+comparing the report.
+
+Add `--save-full NEW_DIRECTORY` to keep the three Safetensors files and
+two proofs. They support [offline verification](docs/layout.md#full-expert-replay),
+including independent checks with Nanoda and the SDKs. With Rust Safetensors,
+NumPy and ml_dtypes we checked every decoded weight. The fault changed
+236,900 of 529,920 scales and **6,176,186 of 16,588,800 live weights**.
+Lane 0 of the affected group changed from −3/64 to −3/32. These counts
+come from the differential test.
+
+Without `--verify-full` the script runs the original
+[checkpoint experiment](examples/gpt_oss.json). Its [short proofs](examples/GptOss.lean)
+condition rejection on two observed bytes and doubling on an unchanged
+payload. Run `python3 -S examples/pair_from_gpt_oss.py --fetch` to compare
+the bundled small requests against fresh extractions.
 
 ## What Lean proves
 
@@ -124,12 +144,16 @@ records against fresh extractions from the two pinned releases.
 | [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` gives exact gate and up outputs in units of 2⁻¹³³ on integer inputs. |
 | [Activation](ModelConversion/Activation.lean) | `accepted_bf16` gives exact outputs in units of 2⁻²⁶⁶ on finite BF16 inputs. Padded rows evaluate to zero. |
 | [Literal](ModelConversion/Literal.lean) | The kernel checks all six projection fields for acceptance, or a concrete pair of byte reads for rejection. |
+| [Image](ModelConversion/Image.lean) | Typed physical word tables yield exact field reads, closed rejection and group doubling. |
+| [Whole](ModelConversion/Whole.lean) | Checks on adjacent row intervals entail a complete byte audit with both kinds of padding. |
 
 The file adapters, input digests, provenance, Lean compiler and runtime are
-trusted when applying the proofs to disk files. `check_pair.py` embeds the
-six fields as little-endian integers and checks their sizes in the kernel.
-The compact `mx.py check --certificate` mode for large files takes the
-reported byte observations as premises. The target profile is defined by this
+trusted when applying the proofs to disk files. `check_pair.py` embeds both
+images as little-endian integers. The full replay covers the three selected
+fields per image for one complete expert projection. Header parsing, selecting
+the expert from each release and unrelated tensors are outside the proof.
+The compact `mx.py check --certificate` mode takes reported byte observations
+as premises. The target profile is defined by this
 project and uses [NVIDIA's 128 × 4 scale tile](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/).
 It makes no claim of a full vendor ABI, GPU execution, rounded accumulation,
 routing, activation or end-to-end model equivalence.

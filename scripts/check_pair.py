@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a small MXFP4 projection and replay a closed certificate over both images."""
+"""Check an MXFP4 projection and replay a closed certificate over both images."""
 
 import argparse
 from base64 import b64decode, b64encode
@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 import mx
+import row_words
 import tensors as st
 
 
@@ -67,10 +68,7 @@ def literal(fields):
     return "⟨\n  " + ",\n  ".join(hex(int.from_bytes(x, "little")) for x in fields) + "⟩"
 
 
-PASS = """theorem decision : audit (src.source dims) (dst.target dims) = none :=
-  Literal.accepted dims src dst (by decide +kernel)
-
-theorem recovered : (dst.target dims).unpack = src.source dims :=
+OUTPUTS = """theorem recovered : (dst.target dims).unpack = src.source dims :=
   accepted_recovers decision
 
 theorem outputs (x : Activation dims.cols) (finite : x.invalid = none) :
@@ -84,7 +82,7 @@ theorem outputs (x : Activation dims.cols) (finite : x.invalid = none) :
 """
 
 
-def rejection(report):
+def rejection(report, *, rows=False, dims=None, blocks=None):
     st.require(report.get("error") == "byte_mismatch" and report.get("field") in mx.TARGET,
                "unexpected failure")
     field = ("blocks", "scales", "bias")[mx.TARGET.index(report["field"])]
@@ -94,17 +92,20 @@ def rejection(report):
         st.require(type(n) is int and n >= 0, "invalid witness index or byte")
     st.require(wanted < 256 and got < 256, "invalid byte")
     slot = "none" if src is None else f"(some ⟨{src}, by decide⟩)"
+    engine = "Image" if rows else "Literal"
+    left = f"src.srcByte dims .{field}" if rows else f"Literal.byte src.{field}"
+    right = f"dst.dstByte dims .{field}" if rows else f"Literal.byte dst.{field}"
     proof = f"""def targetSlot : Fin (dims.dstSize .{field}) := ⟨{dst}, by decide⟩
 def sourceSlot : Option (Fin (dims.srcSize .{field})) := {slot}
 
 theorem witness :
     dims.route .{field} targetSlot = sourceSlot ∧
-    (sourceSlot.map fun k => Literal.byte src.{field} k.val).getD (Field.fill .{field}) = {wanted} ∧
-    Literal.byte dst.{field} targetSlot.val = {got} ∧ ({got} : UInt8) ≠ {wanted} :=
+    (sourceSlot.map fun k => {left} k.val).getD (Field.fill .{field}) = {wanted} ∧
+    {right} targetSlot.val = {got} ∧ ({got} : UInt8) ≠ {wanted} :=
   by decide +kernel
 
 theorem decision : audit (src.source dims) (dst.target dims) ≠ none :=
-  Literal.rejected dims src dst .{field} targetSlot sourceSlot {wanted} {got}
+  {engine}.rejected dims src dst .{field} targetSlot sourceSlot {wanted} {got}
     witness.1 witness.2.2.2 witness.2.1 witness.2.2.1
 
 #print axioms witness
@@ -121,14 +122,16 @@ theorem doubled (j : Lane) :
       ((dst.target dims).scale (dims.live location)) j =
     weight ((src.source dims).payload (location, byteOf j))
       ((src.source dims).scale location) j * 2 :=
-  Literal.doubled dims src dst location (by decide +kernel) j
+  {engine}.doubled dims src dst location (by decide +kernel) j
 
 #print axioms doubled
 """
+        if rows:
+            proof += row_words.group_witness(dims, blocks, src)
     return proof
 
 
-def regenerate(raw):
+def regenerate(raw, *, rows=False):
     layer, source, target = unbundle(raw)
     dims, src, dst = extract(layer, source, target)
     status, report = native(dims, src, dst)
@@ -137,6 +140,8 @@ def regenerate(raw):
     report.update(layer=layer, request_sha256=digest, source_sha256=source_hash,
                   target_sha256=target_hash)
     e, h, g = dims.args
+    # Whole-field decimal or hexadecimal literals become expensive to parse.
+    rows = rows or max(map(len, src + dst)) > 65536
     proof = f"""-- request-sha256 {digest}
 -- source-sha256 {source_hash}
 -- target-sha256 {target_hash}
@@ -148,22 +153,33 @@ set_option maxRecDepth 20000
 set_option maxHeartbeats 5000000
 
 abbrev dims : Shape := ⟨{e}, {h}, {g}⟩
-def src : Literal := {literal(src)}
+"""
+    if rows:
+        proof += row_words.declarations(dims, src, dst)
+    else:
+        proof += f"""def src : Literal := {literal(src)}
 def dst : Literal := {literal(dst)}
 
 theorem extents : src.fits dims.srcSize ∧ dst.fits dims.dstSize :=
   by decide +kernel
-
-#print axioms extents
-
 """
-    proof += PASS if status == 0 else rejection(report)
+    proof += "\n#print axioms extents\n\n"
+    if status:
+        proof += rejection(report, rows=rows, dims=dims, blocks=src[0])
+    else:
+        if rows:
+            proof += row_words.acceptance(dims) + "\n"
+            applied = "Image.accepted dims src dst allRows"
+        else:
+            applied = "Literal.accepted dims src dst (by decide +kernel)"
+        proof += "theorem decision : audit (src.source dims) (dst.target dims) = none :=\n"
+        proof += "  " + applied + "\n\n" + OUTPUTS
     proof += "\n#print axioms decision\nend CheckedPair\n"
     return status, report, proof.encode("utf-8")
 
 
 def replay(proof):
-    result = subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "--stdin"],
+    result = subprocess.run(["lake", "env", "lean", "-j4", "-DwarningAsError=true", "--stdin"],
                             cwd=mx.ROOT, input=proof, capture_output=True)
     if (result.returncode or result.stderr or b"sorryAx" in result.stdout or
             b"'CheckedPair.decision'" not in result.stdout):
@@ -176,6 +192,8 @@ def main():
     parser.add_argument("input", type=Path, help="JSON bundle or source Safetensors file")
     parser.add_argument("target", type=Path, nargs="?", help="target Safetensors in two-file mode")
     parser.add_argument("--layer", type=int, help="layer in two-file mode (default 0)")
+    parser.add_argument("--row-words", action="store_true",
+                        help="force row and tile certificates even for small inputs")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--emit-lean", action="store_true", help="return the checked Lean certificate")
     mode.add_argument("--verify-lean", type=Path, metavar="FILE",
@@ -187,7 +205,7 @@ def main():
             raw = bundle(raw, args.target.read_bytes(), args.layer or 0)
         elif args.layer is not None:
             raise ValueError("--layer applies only to two-file mode")
-        code, report, proof = regenerate(raw)
+        code, report, proof = regenerate(raw, rows=args.row_words)
         if args.verify_lean is not None:
             st.require(args.verify_lean.read_bytes() == proof,
                        "certificate mismatch: check raw request, files and proof bytes")

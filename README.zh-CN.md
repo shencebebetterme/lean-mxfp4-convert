@@ -31,7 +31,7 @@ python3 -S scripts/check_pair.py --verify-lean "$p/row-major.lean" "$p/row-major
 把 `--verify-lean FILE` 换成 `--emit-lean` 可输出已检查的证书。退出码 0 表示接受，
 1 表示已证明有差异，2 表示输入或复验错误。给原 JSON 追加一个换行，旧证书就会
 触发 `certificate mismatch`。核验程序只运行重新生成的证明，所给证书仅做逐字节比较。
-也可用[双文件模式](docs/layout.md#checking-both-images-in-the-kernel)检查自己的小型投影。
+也可用[双文件模式](docs/layout.md#checking-both-images-in-the-kernel)检查自己的投影。下文的完整专家实验采用这一模式。
 
 ## 一个精确点积也会漏掉的错误
 
@@ -82,20 +82,34 @@ python3 scripts/mx.py unpack "$d/copy.safetensors" "$d/recovered.safetensors"
 我们转换了 16,588,800 个系数，用独立 Python 实现逐字节核对 9,020,160 个目标
 字节，逆转换后恢复原始投影，并用有理数计算独立核对了四个仿射输出。
 
-接着我们手动注入错误，把缩放因子按普通行主序写入声明为分块布局的目标张量。
-**529,920 个缩放因子中，有 236,900 个发生变化。** 首处偏差位于目标偏移 4，
-实际值 122，正确值 121。[两条 Lean 定理](examples/GptOss.lean) 证明，给定这些
-字节就能判定校验必定失败。如果 FP4 数据保持不变，这一组的每个权重都会变为
-原值的两倍。
+我们在本地注入错误，把缩放因子按行主序写入声明为分块布局的目标张量。
+首处偏差位于目标缩放因子偏移 4。内核从源偏移 5,760 读出 121，从目标偏移 4
+读出 122，核对源偏移 92,160 和目标偏移 47,104 处整组 16 字节的 FP4 数据，
+证明 32 个权重都变成了两倍，且第 0 个权重确实发生变化。
+
+### 复验完整专家投影的正反证书
 
 ```sh
-# 可选联网测试。仅读取固定范围的约 17.7 MB 数据，并校验摘要。
-python3 examples/gpt_oss.py --fetch --compare
+# 可选联网测试。两个固定版本合计读取约 17.7 MB。
+python3 -S examples/gpt_oss.py --fetch --compare --verify-full
 ```
 
-完整投影只存放在临时文件中。仓库保留[实验记录](examples/gpt_oss.json)和前述小样本。
-用 `python3 -S examples/pair_from_gpt_oss.py --fetch` 可从两个固定版本重新提取，
-逐字节复验仓库中的两个 JSON。
+正例在内核中覆盖全部 5,760 行，证明逆转换完整恢复源字段，且所有有限 BF16
+输入下的精确仿射输出相等。反例从两份完整投影重新计算字节读数并比较同组载荷。
+这两份证明均无需假设已观测到的字节值。每份证书约 35 MiB，复验需预留数分钟和数 GiB
+内存。[完整复验记录](examples/full.json)中保留了便于复现的摘要。脚本先重新生成并检查
+两份证明，再比较记录。
+
+加 `--save-full 新目录` 可保留三份 Safetensors 文件和两份证明，之后可
+[离线复验](docs/layout.md#full-expert-replay)，也能用 Nanoda 和 SDK 独立检查。
+Rust Safetensors、NumPy 与 ml_dtypes 对解码结果逐一核对，发现本地注入的错误改变了
+529,920 个缩放因子中的 236,900 个，以及 **16,588,800 个有效权重中的 6,176,186 个**。
+上述组的第 0 个权重从 −3/64 变为 −3/32。这些数量来自差分实测。
+
+省略 `--verify-full` 时仅复现原有[实验记录](examples/gpt_oss.json)。
+原有[短证明](examples/GptOss.lean)仍以两个观察到的字节作为拒绝前提，倍增还需假设
+同组载荷不变。用 `python3 -S examples/pair_from_gpt_oss.py --fetch` 可从两个
+固定版本重新提取并逐字节复验仓库中的小样本。
 
 ## Lean 证明了什么
 
@@ -109,10 +123,13 @@ python3 examples/gpt_oss.py --fetch --compare
 | [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出整数输入的精确 gate/up 结果。 |
 | [Activation](ModelConversion/Activation.lean) | `accepted_bf16` 以 2⁻²⁶⁶ 为单位给出有限 BF16 输入的精确输出，填充行的输出为零。 |
 | [Literal](ModelConversion/Literal.lean) | 内核在正例中核对全部六个投影字段，在反例中核对具体差异位置的字节。 |
+| [Image](ModelConversion/Image.lean) | 用含长度的物理分块表核对字段读取、拒绝和权重倍增。 |
+| [Whole](ModelConversion/Whole.lean) | 合并连续行区间的核验结果，推出包含行列填充的完整字节审计。 |
 
 将结论用于磁盘文件时，需信任文件适配层、输入摘要、文件来源、Lean 编译器和运行时。
-`check_pair.py` 把源和目标的六个字段分别编码为小端整数，由内核检查长度上界。
-大文件用的 `mx.py check --certificate` 精简证书仍以观测到的字节为前提。
+`check_pair.py` 用小端整数表示两个投影。完整复验的范围为单个专家投影的源和目标
+各三个字段。文件头解析、从上游版本选择专家和无关张量均在形式化证明范围外。
+`mx.py check --certificate` 精简证书仍以观测到的字节为前提。
 目标布局由本项目定义，采用
 [NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
 完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。

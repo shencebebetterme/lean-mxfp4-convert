@@ -6,7 +6,9 @@ import ModelConversion
 The range experiment in gpt_oss.py observed code 121 at source scale byte
 5760. Its intentionally row-major variant had code 122 at target byte 4.
 These proofs quantify over all other bytes in both projections. They do
-not authenticate the recorded observations.
+not authenticate the recorded observations. To replay the closed proofs on
+both complete images, run gpt_oss.py --fetch --compare --verify-full. That
+path derives the byte and payload equalities from physical word tables.
 -/
 
 open ModelConversion

@@ -1,5 +1,6 @@
 """Decode both checkpoint excerpts independently with Rust Safetensors and ml_dtypes."""
 
+import argparse
 from fractions import Fraction
 from pathlib import Path
 import sys
@@ -88,9 +89,62 @@ def run(name, tmp):
     return changed
 
 
+def full(directory, tmp):
+    """Independent decoding of all live lanes and reconstruction of the scale-layout mutation."""
+    source = directory / "source.safetensors"
+    a, bias, scales = decode(source.read_bytes(), target=False)
+    require(a.shape == (5760, 2880), "expected one complete expert")
+    rows = np.arange(5760) // 2 + (np.arange(5760) % 2) * 2880
+    expected = np.full((5760, 92), 127, dtype=np.uint8)
+    expected[rows, :90] = scales
+    x = np.array([1, -2, 0.5, 0, -0.25, 4, -1, 3] * 368, dtype=ml.bfloat16)
+    x_file = tmp / "input"
+    x_file.write_bytes(x.tobytes())
+    for name in ("tiled", "row-major"):
+        path = directory / (name + ".safetensors")
+        b, target_bias, tiled = decode(path.read_bytes(), target=True)
+        require(b.shape == (5760, 2944), "expected all padded rows and columns")
+        np.testing.assert_array_equal(bias, target_bias[rows], strict=True)
+        require(not np.any(b[:, 2880:]), "nonzero padded weight")
+        count = int(np.count_nonzero(tiled != expected))
+        require(count == (0 if name == "tiled" else 236900), "wrong scale count")
+        # Independently recover the matrix produced by interpreting the row-major
+        # bytes as tiles, then check each exponent's effect on the FP4 lanes.
+        matrix = expected if name == "tiled" else expected.reshape(
+            45, 23, 32, 4, 4).transpose(0, 3, 2, 1, 4).reshape(5760, 92)
+        np.testing.assert_array_equal(tiled, matrix, strict=True)
+        changed = 0
+        for start in range(0, 5760, 128):
+            sl = slice(start, start + 128)
+            wanted = a[sl].reshape(128, 90, 32)
+            actual = b[rows[sl], :2880].reshape(128, 90, 32)
+            delta = matrix[rows[sl], :90].astype(np.int16) - scales[sl]
+            np.testing.assert_array_equal(np.ldexp(wanted, delta[..., None]), actual, strict=True)
+            changed += int(np.count_nonzero(wanted != actual))
+        require(changed == (6176186 if name == "row-major" else 0), "wrong changed lane count")
+        if name == "row-major":
+            require((a[64, 0], b[32, 0]) == (-3 / 64, -3 / 32), "wrong first lane")
+        for index in (0, 64, 65, 5759):
+            physical = rows[index]
+            before = ticks(a[index], bias[index], x[:2880])
+            after = ticks(b[physical], target_bias[physical], x)
+            code, report = mx.convert("probe", source, path, extra=(0, index, x_file))
+            require(code == int(before != after) and report["target_row"] == physical and
+                    report["tick_exponent"] == -266 and int(report["source_ticks"]) == before and
+                    int(report["target_ticks"]) == after, "wrong affine probe result")
+        print(f"{name}: {a.size} lanes and 4 exact probes checked, "
+              f"{count} scales and {changed} live weights changed")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", type=Path, help="directory produced by gpt_oss.py --save-full")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("tiled", "row-major"):
-            changed = run(name, Path(tmp))
-            print(f"{name}: 66 exact source/target probes checked, {changed} outputs changed")
+        if args.full is None:
+            for name in ("tiled", "row-major"):
+                changed = run(name, Path(tmp))
+                print(f"{name}: 66 exact source/target probes checked, {changed} outputs changed")
+        else:
+            full(args.full, Path(tmp))
     print(f"Safetensors {safetensors.__version__}, ml_dtypes {ml.__version__}, NumPy {np.__version__}")

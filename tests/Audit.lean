@@ -3,6 +3,12 @@ import Lean
 
 open Lean
 
+#print axioms ModelConversion.Image.left
+#print axioms ModelConversion.Image.right
+#print axioms ModelConversion.Image.rejected
+#print axioms ModelConversion.Image.doubled
+#print axioms ModelConversion.Image.accepted
+#print axioms ModelConversion.Image.concat
 #print axioms ModelConversion.Literal.byte_word
 #print axioms ModelConversion.Literal.accepted
 #print axioms ModelConversion.Literal.rejected

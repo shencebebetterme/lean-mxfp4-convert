@@ -13,6 +13,7 @@ lake env lean -DwarningAsError=true tests/Audit.lean
 lake env leanchecker ModelConversion Main
 python3 -S tests/check.py
 python3 -S tests/test_pair.py
+python3 -S tests/test_whole.py
 lake env lean -DwarningAsError=true examples/GptOss.lean
 if (( $# )); then
     python3 -W error tests/safetensors_sdk.py
