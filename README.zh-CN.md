@@ -6,9 +6,9 @@
 缩放因子。也可以单独校验其他转换器生成的文件，逐字节核对 FP4 权重、E8M0
 缩放因子、BF16 偏置和填充区。
 
-**一次校验通过，可以推出所有整数输入向量上的结论。** Lean 定理
-`accepted_mlp1` 证明，每个专家、每对有效行的 gate 和 up 仿射输出都与原始
-投影相同，即使目标端额外的填充列乘上任意整数也成立。计算采用精确算术。
+**一次校验通过，可以推出所有有限 BF16 输入向量上的结论。** Lean 定理
+`accepted_bf16` 证明，每个专家、每对有效行的 gate 和 up 仿射输出都与原始
+投影相同，即使目标端额外的填充列乘上任意有限 BF16 值也成立。计算采用精确算术。
 校验器还会发现某些不改变数值的差异，例如把正零改成负零。
 
 ## 一个精确点积也会漏掉的错误
@@ -25,9 +25,10 @@ lake env lean "$work/Witness.lean"
 
 示例把专家 0 第一行偏移 62 处的字节从 33 改为 49。这个字节的高四位存放第
 125 个位置的权重（从 0 计数），恰好该位置的测试输入为零。修改前后的精确点积
-相等，完整校验却会拒绝文件，并输出一段 Lean 证明。只要给定源和目标的这两个
-字节，Lean 内核就能重新计算地址，证明无论其余字节为何都必须拒绝。填充区错误
-只需要提供一个目标字节。文件来源和读出的字节是证明的外部前提。
+相等，换成全 1 的 BF16 向量后却相差 ¼。完整校验无需提供测试向量，就会拒绝文件
+并输出一段 Lean 证明。只要给定源和目标的这两个字节，Lean 内核就能重新计算地址，
+证明无论其余字节为何都必须拒绝。填充区错误只需要提供一个目标字节。文件来源
+和读出的字节是证明的外部前提。
 
 ## 转换与校验 Safetensors
 
@@ -43,7 +44,8 @@ python3 scripts/mx.py unpack "$d/copy.safetensors" "$d/recovered.safetensors"
 `demo` 生成并校验一个包含三个专家的确定性样例，覆盖行、列两类填充。
 `check` 可以直接读取第三方按[本项目布局](docs/layout.md)生成的目标文件，
 无需再生成一份目标权重。添加 `--certificate Witness.lean` 后，遇到不匹配的
-字节时会导出并检查证明。输出文件必须是新路径。命令输出单个 JSON 对象，
+字节时会导出并检查证明。用 `probe --bf16 X.raw` 可以传入自己的小端 BF16
+向量。输出文件必须是新路径。命令输出单个 JSON 对象，
 退出码 0 表示成功，1 表示不匹配，2 表示输入或文件操作错误。
 
 源文件可以包含无关张量。用 `--layer N` 指定层号，默认选择第 0 层。支持
@@ -81,7 +83,8 @@ python3 examples/gpt_oss.py --fetch --compare
 | [Convert](ModelConversion/Convert.lean) | 保留有效字节并按规范填充可以唯一确定目标，逆转换恢复原始字段。 |
 | [Audit](ModelConversion/Audit.lean) | `audit_iff` 给出校验通过的充要条件，其中包括缩放因子和偏置的有限性。 |
 | [Witness](ModelConversion/Witness.lean) | `accepted_byte` 和 `reject_at` 把物理地址上的字节与校验结果联系起来。 |
-| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出精确 gate/up 结果，填充行的输出为零。 |
+| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出整数输入的精确 gate/up 结果。 |
+| [Activation](ModelConversion/Activation.lean) | `accepted_bf16` 以 2⁻²⁶⁶ 为单位给出有限 BF16 输入的精确输出，填充行的输出为零。 |
 
 证明从长度已知的字节数组开始。将结论用于磁盘文件时，需信任文件适配层、Lean
 编译器和运行时，以及证书中引用的字节读数。目标布局由本项目定义，采用

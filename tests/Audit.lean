@@ -5,6 +5,7 @@ open Lean
 
 #print axioms ModelConversion.audit_iff
 #print axioms ModelConversion.accepted_mlp1
+#print axioms ModelConversion.accepted_bf16
 #print axioms ModelConversion.Target.Preserves.pad
 #print axioms ModelConversion.accepted_recovers
 #print axioms ModelConversion.Target.genuine

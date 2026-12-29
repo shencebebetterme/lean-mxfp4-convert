@@ -37,7 +37,7 @@ Use `python3 scripts/mx.py` from the repository root after `lake build`.
 python3 scripts/mx.py demo --out DIRECTORY
 python3 scripts/mx.py pack SOURCE TARGET [--layer N]
 python3 scripts/mx.py check SOURCE TARGET [--layer N] [--certificate Witness.lean]
-python3 scripts/mx.py probe SOURCE TARGET --expert E --row I [--layer N]
+python3 scripts/mx.py probe SOURCE TARGET --expert E --row I [--layer N] [--bf16 X.raw]
 python3 scripts/mx.py unpack TARGET RECOVERED
 ```
 
@@ -121,7 +121,7 @@ the entire contents of one input or output field directory.
 .lake/build/bin/mxraw pack E H G source-dir new-target-dir
 .lake/build/bin/mxraw check E H G source-dir target-dir
 .lake/build/bin/mxraw unpack E H G target-dir new-source-dir
-.lake/build/bin/mxraw probe E H G source-dir target-dir EXPERT SOURCE_ROW
+.lake/build/bin/mxraw probe E H G source-dir target-dir EXPERT SOURCE_ROW [X.raw]
 ```
 
 Use fresh directories for the outputs. `unpack` checks the recovered source
@@ -131,9 +131,19 @@ order. Byte offsets are relative to each field. A null source offset denotes
 padding, where there is no corresponding source byte. The CLI limits the
 padded packed-weight field to 1 GiB. Inputs must be trusted local files.
 
-`probe` computes one exact dot plus bias with activation
+`probe` computes one exact dot plus bias. With no activation file it uses
 `x[k] = (k % 251) − 125`, including nonzero activations in the padded part.
-Integers in its JSON reply are multiples of 2⁻¹³³, the smallest positive BF16
-subnormal. A passing probe only compares one output. Use `check` for the proof's
-full preconditions. Exit codes are 0 for success, 1 for a discrepancy, and 2
-for invalid input or file errors.
+Integers in this reply are multiples of 2⁻¹³³, the smallest positive BF16
+subnormal.
+
+To use your own activations, supply one raw file containing either 32G or
+32C consecutive finite little-endian BF16 values. The shorter form is padded
+with positive zeros. The full form exercises arbitrary padded activations.
+The JSON now includes `"tick_exponent": -266`. Each product is a multiple of
+2⁻²⁶⁶. The exact bias is converted to the same units before addition.
+`source_ticks` and `target_ticks` are signed decimal strings in both modes.
+No product or sum is rounded to a machine floating-point type.
+
+A passing probe only compares one output. Use `check` for the proof's full
+preconditions. Exit codes are 0 for success, 1 for a discrepancy, and 2 for
+invalid input or file errors.

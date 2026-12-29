@@ -1,2 +1,2 @@
-import ModelConversion.Meaning
+import ModelConversion.Activation
 import ModelConversion.Witness

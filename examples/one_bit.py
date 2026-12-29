@@ -30,9 +30,19 @@ def experiment(directory):
 
     code, probe = mx.convert("probe", src, mutant, extra=(0, 0))
     st.require(code == 0, repr(probe))
+    # A BF16 vector of ones does distinguish the two projections. Here the
+    # E8M0 multiplier is 1/2 and the FP4 change is +1/2, giving exactly +1/4.
+    activation = directory / "ones.raw"
+    with activation.open("xb") as f:
+        f.write(b"\x80\x3f" * 160)
+    code, bf16 = mx.convert("probe", src, mutant, extra=(0, 0, activation))
+    st.require(
+        code == 1 and int(bf16["target_ticks"]) - int(bf16["source_ticks"]) == 2**264,
+        repr(bf16),
+    )
     code, error = mx.convert("check", src, mutant, certificate=proof)
     st.require(code == 1 and error["source_byte"] == 62, repr(error))
-    return {"probe": probe, "check": error}
+    return {"probe": probe, "bf16": bf16, "check": error}
 
 
 if __name__ == "__main__":

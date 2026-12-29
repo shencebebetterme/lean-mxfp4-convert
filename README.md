@@ -6,10 +6,10 @@ Convert a GPT-OSS expert gate/up projection from interleaved MXFP4 rows into
 split rows with tiled scales. Check a candidate conversion against the original
 checkpoint, including all FP4 nibbles, E8M0 scales, BF16 biases and padding.
 
-**A passing check gives a result for every integer input vector.** In Lean,
-`accepted_mlp1` proves that both affine outputs agree for every expert and
+**A passing check gives a result for every finite BF16 input vector.** In Lean,
+`accepted_bf16` proves that both affine outputs agree for every expert and
 live row, even when the target multiplies extra padded columns by arbitrary
-values. The result uses exact arithmetic. The checker also detects changes
+finite values. The result uses exact arithmetic. The checker also detects changes
 that leave those outputs unchanged, such as a flipped zero sign.
 
 ## Try a failure that an exact dot product misses
@@ -27,11 +27,12 @@ lake env lean "$work/Witness.lean"
 
 The example changes byte 62 of expert 0's first row from 33 to 49. The high
 nibble contains lane 125, whose activation is zero in this probe. Both exact
-dot products match. The full checker rejects the file and writes a short
-Lean theorem. Given those two byte observations, the kernel recomputes the
-addresses and proves rejection independently of all other bytes. Padding
-errors need only one observation. File provenance and byte reads are premises
-of these certificates.
+dot products match. Switching to a vector of BF16 ones exposes an exact
+difference of ¼. The full checker needs no test vector to reject the file
+and write a short Lean theorem. Given those two byte observations, the
+kernel recomputes the addresses and proves rejection independently of all
+other bytes. Padding errors need only one observation. File provenance and
+byte reads are premises of these certificates.
 
 ## Convert and check Safetensors
 
@@ -48,6 +49,7 @@ python3 scripts/mx.py unpack "$d/copy.safetensors" "$d/recovered.safetensors"
 and column padding. Point `check` at another producer's file in the same
 [profile](docs/layout.md) to validate it without rebuilding a target. Add
 `--certificate Witness.lean` to export and replay a proof on a byte mismatch.
+Use `probe --bf16 X.raw` to evaluate your own little-endian BF16 vector.
 Each output path must be new. The CLI prints one JSON object and exits with
 0 for success, 1 for a mismatch or 2 for invalid input or a file error.
 
@@ -90,7 +92,8 @@ uses temporary files and refuses responses without the exact requested ranges.
 | [Convert](ModelConversion/Convert.lean) | Preserving live bytes and canonical padding uniquely specifies the packed target. Unpacking recovers the source. |
 | [Audit](ModelConversion/Audit.lean) | `audit_iff` gives necessary and sufficient conditions for acceptance, including finite scales and biases. |
 | [Witness](ModelConversion/Witness.lean) | `accepted_byte` and `reject_at` connect physical addresses to check results. |
-| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` gives exact gate and up outputs in units of 2⁻¹³³. Padded rows evaluate to zero. |
+| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` gives exact gate and up outputs in units of 2⁻¹³³ on integer inputs. |
+| [Activation](ModelConversion/Activation.lean) | `accepted_bf16` gives exact outputs in units of 2⁻²⁶⁶ on finite BF16 inputs. Padded rows evaluate to zero. |
 
 The proofs start with length-indexed byte arrays. The file adapters, Lean
 compiler and runtime, and observations in a certificate are trusted when

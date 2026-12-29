@@ -201,12 +201,19 @@ def main():
         if mode == "probe":
             sub.add_argument("--expert", type=int, required=True)
             sub.add_argument("--row", type=int, required=True, help="interleaved source row")
+            sub.add_argument(
+                "--bf16", type=Path, help="little-endian raw BF16 vector, with or without padding"
+            )
     args = parser.parse_args()
     try:
         if args.mode == "demo":
             code, report = demo(args.out)
         else:
-            extra = (args.expert, args.row) if args.mode == "probe" else ()
+            extra = ()
+            if args.mode == "probe":
+                extra = (args.expert, args.row)
+                if args.bf16 is not None:
+                    extra += (args.bf16,)
             code, report = convert(
                 args.mode,
                 args.src,

@@ -88,6 +88,7 @@ class Checks(unittest.TestCase):
         )
         report = json.loads(proc.stdout)
         self.assertTrue(report["probe"]["ok"])
+        self.assertFalse(report["bf16"]["ok"])
         self.assertFalse(report["check"]["ok"])
         self.assertEqual(report["check"]["expected"], 33)
         self.assertEqual(report["check"]["actual"], 49)
@@ -209,6 +210,37 @@ class Checks(unittest.TestCase):
         flip(self.dst, self.bad, "w13_bias", 0)
         r = self.cli(1, "probe", self.src, self.bad, "--expert", 0, "--row", 0)
         self.assertNotEqual(r["source_ticks"], r["target_ticks"])
+
+    def test_bf16_probe(self):
+        d = mx.Shape(2, 3, 5)
+        src = fixture(d, 41)
+        source(self.src, d, src)
+        self.cli(0, "pack", self.src, self.dst)
+        path = self.root / "x.raw"
+        # Include both zero signs, least subnormal and the largest finite value.
+        words = [0, 0x8000, 1, 0x7F7F, 0x8080, 0xBF81, 0x3F80, 0xFF7F]
+        live = b"".join(w.to_bytes(2, "little") for w in words * (d.groups * 4))
+        tail = b"\x80\x3f" * ((d.cols - d.groups) * 32)
+        for e, i in ((0, 0), (0, 1), (1, 5)):
+            args = ("probe", self.src, self.dst, "--expert", e, "--row", i, "--bf16", path)
+            expected = ticks(src, e * d.width * 2 + i, d.groups, live)
+            for vector in (live, live + tail):
+                path.write_bytes(vector)
+                out = self.cli(0, *args)
+                self.assertEqual(out["tick_exponent"], -266)
+                self.assertEqual(int(out["source_ticks"]), expected)
+                self.assertEqual(int(out["target_ticks"]), expected)
+        for data in (live[:-1], live + tail + b"a", live + tail[:-2] + b"\x80\x7f"):
+            path.write_bytes(data)
+            self.cli(2, *args)
+        # An altered live byte can be distinguished by an actual input even
+        # though its deterministic sample component vanishes.
+        mx.demo(self.root / "demo")
+        a = self.root / "demo/source.safetensors"
+        flip(self.root / "demo/target.safetensors", self.bad, "w13_blocks", 62, 16)
+        path.write_bytes(b"\x80\x3f" * 160)
+        change = self.cli(1, "probe", a, self.bad, "--expert", 0, "--row", 0, "--bf16", path)
+        self.assertEqual(int(change["target_ticks"]) - int(change["source_ticks"]), 2**264)
 
     def test_negative_zero(self):
         d = mx.Shape(1, 1, 1)

@@ -69,7 +69,14 @@ def dimension (s : String) : IO Nat := do
 Padding is deliberately nonzero. -/
 def sample : Vector := fun g j => Int.ofNat ((g * 32 + j.val) % 251) - 125
 
-def probe (s : Shape) (p q : FilePath) (e i : Nat) : IO UInt32 := do
+def activation (s : Shape) (path : FilePath) : IO (Activation s.cols) := do
+  let bytes ← IO.FS.readBinFile path
+  if h : bytes.size = s.cols * 32 * 2 then return ⟨⟨bytes,h⟩⟩
+  if bytes.size = s.groups * 32 * 2 then
+    return ⟨Buffer.build fun i => if hi : i.val < bytes.size then bytes[i.val] else 0⟩
+  throw <| IO.userError s!"{path}: expected {s.groups * 64} or {s.cols * 64} BF16 bytes"
+
+def probe (s : Shape) (p q : FilePath) (e i : Nat) (bf16 : Option FilePath) : IO UInt32 := do
   if he : e < s.experts then
     if hi : i < s.width * 2 then
       let a ← source s p
@@ -82,17 +89,23 @@ def probe (s : Shape) (p q : FilePath) (e i : Nat) : IO UInt32 := do
       if let some idx := layout.find (fun k =>
           ModelConversion.exponent (t.offset (k,0)) (t.offset (k,1)) == 255) then
         return ← invalid (.bias (idx.val * 2))
-      let left := a.affine r sample
-      let right := t.affine (s.liveBias r) sample
-      return ← report (if left == right then 0 else 1) <| Json.mkObj [
+      let (left, right, units) ← match bf16 with
+        | none => pure (a.affine r sample, t.affine (s.liveBias r) sample, [])
+        | some path => do
+          let x ← activation s path
+          if let some idx := x.invalid then
+            throw <| IO.userError s!"nonfinite BF16 activation at byte {idx.val * 2}"
+          pure (a.affineBF16 r x, t.affineBF16 (s.liveBias r) x,
+            [("tick_exponent", toJson (-266 : Int))])
+      return ← report (if left == right then 0 else 1) <| Json.mkObj (units ++ [
         ("ok",toJson (left == right)), ("mode",toJson "probe"), ("expert",toJson e),
         ("source_row",toJson i), ("target_row",toJson (s.dstRow r.2).val),
-        ("source_ticks",toJson (toString left)), ("target_ticks",toJson (toString right))]
+        ("source_ticks",toJson (toString left)), ("target_ticks",toJson (toString right))])
   throw <| IO.userError "expert or row outside source"
 
 def run (args : List String) : IO UInt32 := do
   let mode :: experts :: width :: groups :: p :: q :: extra := args
-    | throw <| IO.userError "usage: mxraw (pack|check|unpack|probe) E H G INPUT OUTPUT [EXPERT ROW]"
+    | throw <| IO.userError "usage: mxraw (pack|check|unpack|probe) E H G INPUT OUTPUT [EXPERT ROW [BF16.raw]]"
   let s : Shape := ⟨← dimension experts, ← dimension width, ← dimension groups⟩
   if s.targetBlocks > 2^30 then throw <| IO.userError "padded weight field exceeds 1 GiB"
   match mode,extra with
@@ -110,10 +123,13 @@ def run (args : List String) : IO UInt32 := do
     let a := t.unpack
     if let some why := audit a t then return ← reject why
     save q a.blocks.bytes a.scales.bytes a.bias.bytes
-  | "probe", [e,i] =>
+  | "probe", e :: i :: rest =>
     let some exp := e.toNat? | throw <| IO.userError "expected expert index"
     let some row := i.toNat? | throw <| IO.userError "expected row index"
-    return ← probe s p q exp row
+    match rest with
+    | [] => return ← probe s p q exp row none
+    | [file] => return ← probe s p q exp row (some file)
+    | _ => throw <| IO.userError "expected at most one BF16 vector file"
   | _,_ => throw <| IO.userError "unknown mode or invalid arguments"
   success s mode
 
