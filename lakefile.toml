@@ -1,0 +1,13 @@
+name = "lean-model-conversion"
+version = "0.1.0"
+defaultTargets = ["ModelConversion", "mxraw"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "ModelConversion"
+
+[[lean_exe]]
+name = "mxraw"
+root = "Main"
