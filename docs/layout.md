@@ -147,3 +147,51 @@ No product or sum is rounded to a machine floating-point type.
 A passing probe only compares one output. Use `check` for the proof's full
 preconditions. Exit codes are 0 for success, 1 for a discrepancy, and 2 for
 invalid input or file errors.
+
+## Checking both images in the kernel
+
+After `lake build`, use either input form. The first form supports the
+[paired checkpoint examples](../examples/pair/README.md).
+
+```sh
+python3 -S scripts/check_pair.py [--emit-lean | --verify-lean FILE] REQUEST.json
+python3 -S scripts/check_pair.py [--emit-lean | --verify-lean FILE] SOURCE TARGET [--layer N]
+```
+
+A request is a UTF-8 JSON object with unique keys, required nonnegative
+integer `layer`, canonical standard base64 strings `source` and `target`
+containing full Safetensors files, and an optional `notice` string. Unknown
+keys are rejected. Two-file mode makes a deterministic request with default
+layer 0 and no notice. Its certificate can differ from one for an envelope
+with identical tensors but different metadata or whitespace.
+
+The checker snapshots the input, validates headers, runs `mxraw check`
+and regenerates a Lean proof. It compares a supplied certificate byte for
+byte to that proof, including SHA-256 digests of the exact request and
+both containers. A certificate file is read as data only. The subprocess
+receives freshly generated Lean on stdin. All input-dependent source text
+is restricted to numeric literals, hexadecimal digests and fixed choices
+of field or verdict. The kernel checks the independently extracted fields
+of both images. `extents` rules out nonzero high bits beyond their sizes.
+Fixed tensor dimensions restore any high zero bytes.
+
+On success, `Literal.accepted` derives the full byte audit from packed
+128-bit group and 16-bit bias comparisons, tiled scales, canonical padding
+and finiteness. On rejection, `Literal.rejected` derives a discrepancy at a
+specific physical slot. The theorem certifies rejection, irrespective of
+whether the reported discrepancy is the first one. For a live finite scale
+increment of one, the extra `doubled` proof also checks the 16 payload bytes.
+See [Literal.lean](../ModelConversion/Literal.lean).
+
+The default and `--verify-lean` modes print a JSON report with three digests.
+`--emit-lean` prints the checked proof instead. Exit 0 means acceptance and
+1 means a proved mismatch, including with `--emit-lean`. Exit 2 covers invalid
+input, including a nonfinite source, file errors, certificate mismatch and
+failed Lean replay. An old proof for a valid request with one added newline
+yields `certificate mismatch` on stderr and no stdout.
+
+Use modest projections. This mode holds the files and proof in memory and
+may exceed Lean's resource limits on large projections. A failed replay
+never gives a validated result. Container parsing, hashing, the mapping
+to little-endian integers and the link to the original model remain external
+checks. Unselected tensors are covered by the request digests only.

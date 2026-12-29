@@ -12,6 +12,33 @@ live row, even when the target multiplies extra padded columns by arbitrary
 finite values. The result uses exact arithmetic. The checker also detects changes
 that leave those outputs unchanged, such as a flipped zero sign.
 
+## Replay a real weight conversion offline
+
+After `lake build`, the checker uses only Python's standard library and the
+local Lean installation. Both [modified GPT-OSS excerpts](examples/pair/README.md)
+contain a complete source file and a separately supplied candidate file.
+
+```sh
+lake build
+p=examples/pair
+python3 -S scripts/check_pair.py --verify-lean "$p/tiled.lean" "$p/tiled.json"
+# Expected exit 1 for the local scale-layout error
+python3 -S scripts/check_pair.py --verify-lean "$p/row-major.lean" "$p/row-major.json"
+```
+
+The positive certificate proves exact recovery and affine output equality
+for 10,560 live coefficients. The negative certificate recomputes the map
+from source scale byte 320 to target byte 4 and checks the change from 121
+to 122. It proves all 32 weights of that group double, including verification
+of its unchanged FP4 payload.
+
+Use `--emit-lean` in place of `--verify-lean FILE` to print the checked proof.
+Both forms exit 0 for acceptance and 1 for a proved mismatch. Invalid input
+or failed verification exits 2. Adding a newline to either request invalidates
+its old proof with `certificate mismatch`. The checker only runs regenerated
+proof code. [Two-file mode](docs/layout.md#checking-both-images-in-the-kernel)
+also accepts your own small Safetensors projections.
+
 ## Try a failure that an exact dot product misses
 
 Use Lean 4.35.0 via elan and Python 3.10+ on a local filesystem with hard
@@ -80,8 +107,10 @@ This error was injected locally.
 python3 examples/gpt_oss.py --fetch --compare
 ```
 
-Only the [report](examples/gpt_oss.json) is stored here. The download script
-uses temporary files and refuses responses without the exact requested ranges.
+The full projection stays in temporary files. This repository keeps the
+[report](examples/gpt_oss.json) and the small excerpt above. Run
+`python3 -S examples/pair_from_gpt_oss.py --fetch` to compare both bundled
+records against fresh extractions from the two pinned releases.
 
 ## What Lean proves
 
@@ -94,10 +123,13 @@ uses temporary files and refuses responses without the exact requested ranges.
 | [Witness](ModelConversion/Witness.lean) | `accepted_byte` and `reject_at` connect physical addresses to check results. |
 | [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` gives exact gate and up outputs in units of 2⁻¹³³ on integer inputs. |
 | [Activation](ModelConversion/Activation.lean) | `accepted_bf16` gives exact outputs in units of 2⁻²⁶⁶ on finite BF16 inputs. Padded rows evaluate to zero. |
+| [Literal](ModelConversion/Literal.lean) | The kernel checks all six projection fields for acceptance, or a concrete pair of byte reads for rejection. |
 
-The proofs start with length-indexed byte arrays. The file adapters, Lean
-compiler and runtime, and observations in a certificate are trusted when
-applying these results to disk files. The target profile is defined by this
+The file adapters, input digests, provenance, Lean compiler and runtime are
+trusted when applying the proofs to disk files. `check_pair.py` embeds the
+six fields as little-endian integers and checks their sizes in the kernel.
+The compact `mx.py check --certificate` mode for large files takes the
+reported byte observations as premises. The target profile is defined by this
 project and uses [NVIDIA's 128 × 4 scale tile](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/).
 It makes no claim of a full vendor ABI, GPU execution, rounded accumulation,
 routing, activation or end-to-end model equivalence.
@@ -106,13 +138,20 @@ routing, activation or end-to-end model equivalence.
 
 ```sh
 scripts/check.sh
-# Optional check of both directions with the upstream Rust implementation
-# in an environment containing the Python package safetensors==0.8.0.
-python3 tests/safetensors_sdk.py
+# Optional independent replay with leanexport and Nanoda
+python3 -S tests/replay_pair.py
+# Optional differential tests with Rust Safetensors, NumPy and ml_dtypes
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --only-binary=:all: -r requirements-sdk.txt
+scripts/check.sh --sdk
 ```
 
 The offline suite builds with warnings as errors, checks theorem dependencies
 against the standard Lean axiom allowlist, replays the library with
 `leanchecker`, compares an independent implementation at tile boundaries,
-and exercises malformed files, mutations and certificate replay. The GitHub
-workflow is manual only.
+and exercises malformed files, mutations and certificate replay. The SDK
+test decodes every live weight independently and compares exact rational
+results for all 66 rows with one BF16 input. All outputs agreed for the
+tiled example and 61 changed in the faulty conversion. The GitHub workflow
+is manual only.

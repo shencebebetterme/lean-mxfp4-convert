@@ -3,6 +3,10 @@ import Lean
 
 open Lean
 
+#print axioms ModelConversion.Literal.byte_word
+#print axioms ModelConversion.Literal.accepted
+#print axioms ModelConversion.Literal.rejected
+#print axioms ModelConversion.Literal.doubled
 #print axioms ModelConversion.audit_iff
 #print axioms ModelConversion.accepted_mlp1
 #print axioms ModelConversion.accepted_bf16

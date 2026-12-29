@@ -11,6 +11,28 @@
 投影相同，即使目标端额外的填充列乘上任意有限 BF16 值也成立。计算采用精确算术。
 校验器还会发现某些不改变数值的差异，例如把正零改成负零。
 
+## 离线复验真实权重样本
+
+[裁剪并重新打包的 GPT-OSS 样本](examples/pair/README.md)各自包含完整的源文件与
+候选目标文件。构建之后，只需本地 Lean 工具链和 Python 标准库。
+
+```sh
+lake build
+p=examples/pair
+python3 -S scripts/check_pair.py --verify-lean "$p/tiled.lean" "$p/tiled.json"
+# 第二条命令应返回 1，表示检测到本地注入的缩放因子布局错误
+python3 -S scripts/check_pair.py --verify-lean "$p/row-major.lean" "$p/row-major.json"
+```
+
+正例对含 10,560 个有效系数的投影证明了源字段可完整恢复，且精确仿射输出相同。
+反例中，内核从两份文件的字段重新算出源缩放因子偏移 320 对应目标偏移 4，
+读出 121 和 122，核对同组 16 个 FP4 数据字节完全一致，证明 32 个权重都变为两倍。
+
+把 `--verify-lean FILE` 换成 `--emit-lean` 可输出已检查的证书。退出码 0 表示接受，
+1 表示已证明有差异，2 表示输入或复验错误。给原 JSON 追加一个换行，旧证书就会
+触发 `certificate mismatch`。核验程序只运行重新生成的证明，所给证书仅做逐字节比较。
+也可用[双文件模式](docs/layout.md#checking-both-images-in-the-kernel)检查自己的小型投影。
+
 ## 一个精确点积也会漏掉的错误
 
 准备 elan 管理的 Lean 4.35.0、Python 3.10 或以上版本，以及支持硬链接的本地
@@ -71,8 +93,9 @@ python3 scripts/mx.py unpack "$d/copy.safetensors" "$d/recovered.safetensors"
 python3 examples/gpt_oss.py --fetch --compare
 ```
 
-仓库只保存[实验记录](examples/gpt_oss.json)。脚本使用临时文件，并拒绝与所请求
-字节区间不一致的响应。
+完整投影只存放在临时文件中。仓库保留[实验记录](examples/gpt_oss.json)和前述小样本。
+用 `python3 -S examples/pair_from_gpt_oss.py --fetch` 可从两个固定版本重新提取，
+逐字节复验仓库中的两个 JSON。
 
 ## Lean 证明了什么
 
@@ -85,9 +108,12 @@ python3 examples/gpt_oss.py --fetch --compare
 | [Witness](ModelConversion/Witness.lean) | `accepted_byte` 和 `reject_at` 把物理地址上的字节与校验结果联系起来。 |
 | [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出整数输入的精确 gate/up 结果。 |
 | [Activation](ModelConversion/Activation.lean) | `accepted_bf16` 以 2⁻²⁶⁶ 为单位给出有限 BF16 输入的精确输出，填充行的输出为零。 |
+| [Literal](ModelConversion/Literal.lean) | 内核在正例中核对全部六个投影字段，在反例中核对具体差异位置的字节。 |
 
-证明从长度已知的字节数组开始。将结论用于磁盘文件时，需信任文件适配层、Lean
-编译器和运行时，以及证书中引用的字节读数。目标布局由本项目定义，采用
+将结论用于磁盘文件时，需信任文件适配层、输入摘要、文件来源、Lean 编译器和运行时。
+`check_pair.py` 把源和目标的六个字段分别编码为小端整数，由内核检查长度上界。
+大文件用的 `mx.py check --certificate` 精简证书仍以观测到的字节为前提。
+目标布局由本项目定义，采用
 [NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
 完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。
 
@@ -95,10 +121,17 @@ python3 examples/gpt_oss.py --fetch --compare
 
 ```sh
 scripts/check.sh
-# 可选的双向互操作检查，需另行安装 Python 包 safetensors==0.8.0。
-python3 tests/safetensors_sdk.py
+# 可选的 leanexport 与 Nanoda 独立复验
+python3 -S tests/replay_pair.py
+# 可选的 Rust Safetensors、NumPy 和 ml_dtypes 差分测试
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --only-binary=:all: -r requirements-sdk.txt
+scripts/check.sh --sdk
 ```
 
 离线测试把构建警告视为错误，按 Lean 标准公理白名单检查证明依赖，用
 `leanchecker` 重放内核检查，在分块边界上与独立实现做差分测试，并覆盖格式损坏、
-权重改动和证书重放。GitHub 工作流仅支持手动触发。
+权重改动和证书重放。SDK 测试独立解码每个有效权重，给定一组 BF16 输入，
+用有理数逐一核对全部 66 行结果。正确布局下所有输出一致，错误布局下有 61 行发生变化。
+GitHub 工作流仅支持手动触发。
