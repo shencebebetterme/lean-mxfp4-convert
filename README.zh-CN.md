@@ -1,6 +1,6 @@
 # Lean MXFP4 Conversion · MXFP4 权重转换
 
-[English](README.md) · [布局与命令行约定](docs/layout.md) · [真实权重实验记录](examples/gpt_oss.json) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
+[English](README.md) · [布局与命令行约定](docs/layout.md) · [真实权重实验记录](examples/gpt_oss.json) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
 本项目把 GPT-OSS 专家层中交错存储的 MXFP4 gate/up 投影拆成两段，并按块重排
 缩放因子。也可以单独校验其他转换器生成的文件，逐字节核对 FP4 权重、E8M0
@@ -10,6 +10,31 @@
 `accepted_bf16` 证明，每个专家、每对有效行的 gate 和 up 仿射输出都与原始
 投影相同，即使目标端额外的填充列乘上任意有限 BF16 值也成立。计算采用精确算术。
 校验器还会发现某些不改变数值的差异，例如把正零改成负零。
+
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
+
+## Lean 证明了什么
+
+| 模块 | 主要结论 |
+|---|---|
+| [Layout](ModelConversion/Layout.lean) | 物理布局的索引与反查互逆，每个源坐标映射到唯一的有效目标位置。 |
+| [Bytes](ModelConversion/Bytes.lean) | 字节数组构造与查找首个错误的实现满足逐点规格。 |
+| [Convert](ModelConversion/Convert.lean) | 保留有效字节并按规范填充可以唯一确定目标，逆转换恢复原始字段。 |
+| [Audit](ModelConversion/Audit.lean) | `audit_iff` 给出校验通过的充要条件，其中包括缩放因子和偏置的有限性。 |
+| [Witness](ModelConversion/Witness.lean) | `accepted_byte` 和 `reject_at` 把物理地址上的字节与校验结果联系起来。 |
+| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出整数输入的精确 gate/up 结果。 |
+| [Activation](ModelConversion/Activation.lean) | `accepted_bf16` 以 2⁻²⁶⁶ 为单位给出有限 BF16 输入的精确输出，填充行的输出为零。 |
+| [Literal](ModelConversion/Literal.lean) | 内核在正例中核对全部六个投影字段，在反例中核对具体差异位置的字节。 |
+| [Image](ModelConversion/Image.lean) | 用含长度的物理分块表核对字段读取、拒绝和权重倍增。 |
+| [Whole](ModelConversion/Whole.lean) | 合并连续行区间的核验结果，推出包含行列填充的完整字节审计。 |
+
+将结论用于磁盘文件时，需信任文件适配层、输入摘要、文件来源、Lean 编译器和运行时。
+`check_pair.py` 用小端整数表示两个投影。完整复验的范围为单个专家投影的源和目标
+各三个字段。文件头解析、从上游版本选择专家和无关张量均在形式化证明范围外。
+`mx.py check --certificate` 精简证书仍以观测到的字节为前提。
+目标布局由本项目定义，采用
+[NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
+完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。
 
 ## 离线复验真实权重样本
 
@@ -111,28 +136,6 @@ Rust Safetensors、NumPy 与 ml_dtypes 对解码结果逐一核对，发现本�
 同组载荷不变。用 `python3 -S examples/pair_from_gpt_oss.py --fetch` 可从两个
 固定版本重新提取并逐字节复验仓库中的小样本。
 
-## Lean 证明了什么
-
-| 模块 | 主要结论 |
-|---|---|
-| [Layout](ModelConversion/Layout.lean) | 物理布局的索引与反查互逆，每个源坐标映射到唯一的有效目标位置。 |
-| [Bytes](ModelConversion/Bytes.lean) | 字节数组构造与查找首个错误的实现满足逐点规格。 |
-| [Convert](ModelConversion/Convert.lean) | 保留有效字节并按规范填充可以唯一确定目标，逆转换恢复原始字段。 |
-| [Audit](ModelConversion/Audit.lean) | `audit_iff` 给出校验通过的充要条件，其中包括缩放因子和偏置的有限性。 |
-| [Witness](ModelConversion/Witness.lean) | `accepted_byte` 和 `reject_at` 把物理地址上的字节与校验结果联系起来。 |
-| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` 以 2⁻¹³³ 为单位给出整数输入的精确 gate/up 结果。 |
-| [Activation](ModelConversion/Activation.lean) | `accepted_bf16` 以 2⁻²⁶⁶ 为单位给出有限 BF16 输入的精确输出，填充行的输出为零。 |
-| [Literal](ModelConversion/Literal.lean) | 内核在正例中核对全部六个投影字段，在反例中核对具体差异位置的字节。 |
-| [Image](ModelConversion/Image.lean) | 用含长度的物理分块表核对字段读取、拒绝和权重倍增。 |
-| [Whole](ModelConversion/Whole.lean) | 合并连续行区间的核验结果，推出包含行列填充的完整字节审计。 |
-
-将结论用于磁盘文件时，需信任文件适配层、输入摘要、文件来源、Lean 编译器和运行时。
-`check_pair.py` 用小端整数表示两个投影。完整复验的范围为单个专家投影的源和目标
-各三个字段。文件头解析、从上游版本选择专家和无关张量均在形式化证明范围外。
-`mx.py check --certificate` 精简证书仍以观测到的字节为前提。
-目标布局由本项目定义，采用
-[NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
-完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。
 
 ## 验证
 

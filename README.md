@@ -1,6 +1,6 @@
 # Lean MXFP4 Conversion
 
-[中文说明](README.zh-CN.md) · [Layout and CLI](docs/layout.md) · [Real checkpoint experiment](examples/gpt_oss.json) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[中文说明](README.zh-CN.md) · [Layout and CLI](docs/layout.md) · [Real checkpoint experiment](examples/gpt_oss.json) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
 Convert a GPT-OSS expert gate/up projection from interleaved MXFP4 rows into
 split rows with tiled scales. Check a candidate conversion against the original
@@ -11,6 +11,34 @@ checkpoint, including all FP4 nibbles, E8M0 scales, BF16 biases and padding.
 live row, even when the target multiplies extra padded columns by arbitrary
 finite values. The result uses exact arithmetic. The checker also detects changes
 that leave those outputs unchanged, such as a flipped zero sign.
+
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
+
+## What Lean proves
+
+| Module | Main result |
+|---|---|
+| [Layout](ModelConversion/Layout.lean) | Physical layouts have two-sided inverses. Every source coordinate has a distinct live destination. |
+| [Bytes](ModelConversion/Bytes.lean) | Byte-array construction and the first-failure scan implement their pointwise specifications. |
+| [Convert](ModelConversion/Convert.lean) | Preserving live bytes and canonical padding uniquely specifies the packed target. Unpacking recovers the source. |
+| [Audit](ModelConversion/Audit.lean) | `audit_iff` gives necessary and sufficient conditions for acceptance, including finite scales and biases. |
+| [Witness](ModelConversion/Witness.lean) | `accepted_byte` and `reject_at` connect physical addresses to check results. |
+| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` gives exact gate and up outputs in units of 2⁻¹³³ on integer inputs. |
+| [Activation](ModelConversion/Activation.lean) | `accepted_bf16` gives exact outputs in units of 2⁻²⁶⁶ on finite BF16 inputs. Padded rows evaluate to zero. |
+| [Literal](ModelConversion/Literal.lean) | The kernel checks all six projection fields for acceptance, or a concrete pair of byte reads for rejection. |
+| [Image](ModelConversion/Image.lean) | Typed physical word tables yield exact field reads, closed rejection and group doubling. |
+| [Whole](ModelConversion/Whole.lean) | Checks on adjacent row intervals entail a complete byte audit with both kinds of padding. |
+
+The file adapters, input digests, provenance, Lean compiler and runtime are
+trusted when applying the proofs to disk files. `check_pair.py` embeds both
+images as little-endian integers. The full replay covers the three selected
+fields per image for one complete expert projection. Header parsing, selecting
+the expert from each release and unrelated tensors are outside the proof.
+The compact `mx.py check --certificate` mode takes reported byte observations
+as premises. The target profile is defined by this
+project and uses [NVIDIA's 128 × 4 scale tile](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/).
+It makes no claim of a full vendor ABI, GPU execution, rounded accumulation,
+routing, activation or end-to-end model equivalence.
 
 ## Replay a real weight conversion offline
 
@@ -132,31 +160,6 @@ condition rejection on two observed bytes and doubling on an unchanged
 payload. Run `python3 -S examples/pair_from_gpt_oss.py --fetch` to compare
 the bundled small requests against fresh extractions.
 
-## What Lean proves
-
-| Module | Main result |
-|---|---|
-| [Layout](ModelConversion/Layout.lean) | Physical layouts have two-sided inverses. Every source coordinate has a distinct live destination. |
-| [Bytes](ModelConversion/Bytes.lean) | Byte-array construction and the first-failure scan implement their pointwise specifications. |
-| [Convert](ModelConversion/Convert.lean) | Preserving live bytes and canonical padding uniquely specifies the packed target. Unpacking recovers the source. |
-| [Audit](ModelConversion/Audit.lean) | `audit_iff` gives necessary and sufficient conditions for acceptance, including finite scales and biases. |
-| [Witness](ModelConversion/Witness.lean) | `accepted_byte` and `reject_at` connect physical addresses to check results. |
-| [Meaning](ModelConversion/Meaning.lean) | `accepted_mlp1` gives exact gate and up outputs in units of 2⁻¹³³ on integer inputs. |
-| [Activation](ModelConversion/Activation.lean) | `accepted_bf16` gives exact outputs in units of 2⁻²⁶⁶ on finite BF16 inputs. Padded rows evaluate to zero. |
-| [Literal](ModelConversion/Literal.lean) | The kernel checks all six projection fields for acceptance, or a concrete pair of byte reads for rejection. |
-| [Image](ModelConversion/Image.lean) | Typed physical word tables yield exact field reads, closed rejection and group doubling. |
-| [Whole](ModelConversion/Whole.lean) | Checks on adjacent row intervals entail a complete byte audit with both kinds of padding. |
-
-The file adapters, input digests, provenance, Lean compiler and runtime are
-trusted when applying the proofs to disk files. `check_pair.py` embeds both
-images as little-endian integers. The full replay covers the three selected
-fields per image for one complete expert projection. Header parsing, selecting
-the expert from each release and unrelated tensors are outside the proof.
-The compact `mx.py check --certificate` mode takes reported byte observations
-as premises. The target profile is defined by this
-project and uses [NVIDIA's 128 × 4 scale tile](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/).
-It makes no claim of a full vendor ABI, GPU execution, rounded accumulation,
-routing, activation or end-to-end model equivalence.
 
 ## Validation
 
