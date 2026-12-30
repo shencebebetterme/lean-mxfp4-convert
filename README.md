@@ -1,24 +1,53 @@
 # Lean MXFP4 Conversion
 
-[中文说明](README.zh-CN.md) · [Layout and CLI](docs/layout.md) · [Real checkpoint experiment](examples/gpt_oss.json) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+Check a GPT-OSS expert projection against its original MXFP4 checkpoint after repacking, padding or sharding.
 
-Convert a GPT-OSS expert gate/up projection from interleaved MXFP4 rows into
-split rows with tiled scales. Check a candidate conversion against the original
-checkpoint, including all FP4 nibbles, E8M0 scales, BF16 biases and padding.
+[中文说明](README.zh-CN.md) · [Shard replay](#check-uneven-bf16-shards) · [Layout and CLI](docs/layout.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-**A passing check gives a result for every finite BF16 input vector.** In Lean,
-`accepted_bf16` proves that both affine outputs agree for every expert and
-live row, even when the target multiplies extra padded columns by arbitrary
-finite values. The result uses exact arithmetic. The checker also detects changes
-that leave those outputs unchanged, such as a flipped zero sign.
+> **An all-ones test missed changes to 99 of 192 BF16 words.**
 
-The [tensor-parallel loader check](#check-uneven-bf16-shards) also handles
-MXFP4 blocks split across ranks. It compares each transposed BF16 weight
-and the measured inputs and outputs of a Gloo reduction.
+A GPT-OSS shard can start halfway through an MXFP4 byte. Check your tensor-parallel loader against the source columns before deployment. Here a one-column shift preserved every rank’s partial sums for all ones, yet changed both outputs when only column 21 was active.
 
-[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
+## Check uneven BF16 shards
+
+Run from the repository root with Lean 4.35.0, Python 3.10+ (standard library only) and a filesystem that supports hard links. Both records contain the source and three rank files, so replay needs no model download or distributed runtime.
+
+```sh
+lake build ModelConversion.Deploy
+out=$(mktemp -d)
+p=examples/shards
+python3 -S scripts/check_shards.py "$p/split.json" \
+  --write "$out/Proof.lean"
+python3 -S scripts/check_shards.py "$p/split.json" \
+  --verify "$out/Proof.lean"
+
+# Counterexample, expected exit 1
+python3 -S scripts/check_shards.py "$p/misaligned.json" \
+  --write "$out/Failure.lean"
+```
+
+| GPT-OSS 20B excerpt | `word_mismatches` | `ones_changes` | `basis_changes` | Exit |
+|---|---:|---:|---:|---:|
+| [Correct split](examples/shards/split.json) | 0 | 0 | 0 | `0` |
+| [Misaligned start](examples/shards/misaligned.json) | **99** | 0 | **2** | `1` |
+
+The last command writes a refusal certificate and reports `weight_mismatch` at `rank=1`, `local_k=0`, `global_k=21`. Of the 99 differences, 98 changed a value and one changed only the sign of zero. Exit `2` indicates an input, certificate or verification error.
+
+**Which columns shifted?** Our [test loader](scripts/capture_shards.py) deliberately paired activations `[21, 74)` with weights `[20, 73)`. Rank 1 read the low nibble for column 20 in place of the high nibble for column 21. Its first coefficient changed from −3/64 to +1/32. When slicing the decoded group, keep the full offset `start % 32`, even when it is odd.
+
+**Why is `probes_match` true in both runs?** The [checker](scripts/check_shards.py) can reproduce each run’s measurements from its files. The fields `ones_changes` and `basis_changes` count outputs that differ from the source on all ones and on the unit vector at index 21, respectively.
+
+Three CPU processes used Safetensors and Transformers to load and transpose 21, 53 and 22 columns. Rank 0 added the bias. Gloo summed the partial results.
+
+[Lean](ModelConversion/Deploy.lean) derives equality for every integer input from complete column coverage, matching weights and a single bias contribution. This extends to finite BF16 inputs under exact arithmetic. In the faulty run the unit vector disproves universal equality. The proof trusts file extraction, rank order and input slices. Floating-point reduction in general and Gloo internals are outside its scope.
+
+A [second valid split](examples/shards/alternate.json) starts rank 1 at column 33. The [record and capture guide](docs/shards.md) covers the three-process run, size limits and 320-window differential test.
 
 ## What Lean proves
+
+The [packed conversion](#replay-a-real-weight-conversion-offline) splits interleaved GPT-OSS gate/up rows and tiles the scales. Check a candidate against the source down to each FP4 nibble, E8M0 scale, BF16 bias and padding byte. Even a changed zero sign can fail the check. For an accepted pair, `accepted_bf16` proves exact agreement on live rows for every finite BF16 input, including arbitrary finite values in the extra padded columns.
+
+[Real checkpoint experiment](examples/gpt_oss.json) · [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
 
 | Module | Main result |
 |---|---|
@@ -45,43 +74,6 @@ as premises. The target profile is defined by this
 project and uses [NVIDIA's 128 × 4 scale tile](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/).
 It makes no claim of a full vendor ABI, GPU execution, rounded accumulation,
 routing, activation or end-to-end model equivalence.
-
-## Check uneven BF16 shards
-
-Three CPU processes load intervals of 21, 53 and 22 columns from a real
-GPT-OSS projection. Each reads the intersecting MXFP4 groups with Safetensors,
-calls Transformers to unpack and transpose, and applies its own input slice.
-Only rank 0 adds the bias. Gloo sums the partial results.
-
-In the [faulty run](examples/shards/misaligned.json), our loader rounded column
-21 down to the start of its byte. **99 of 192 BF16 words changed.** With
-an all-ones input, every rank's partial sums and both final outputs still
-matched the good run. A basis vector at column 21 changed both outputs.
-Rank 1 loaded +1/32 for its first coefficient instead of −3/64.
-
-```sh
-lake build
-out=$(mktemp -d)
-p=examples/shards
-python3 -S scripts/check_shards.py "$p/split.json" --write "$out/Proof.lean"
-python3 -S scripts/check_shards.py "$p/split.json" --verify "$out/Proof.lean"
-# Expected exit 1 for the checked refusal
-python3 -S scripts/check_shards.py "$p/misaligned.json" --write "$out/Failure.lean"
-```
-
-A second [accepted run](examples/shards/alternate.json) starts rank 1 inside
-the next group at column 33. Each request contains all four Safetensors
-files and both probes. The [offline checker](scripts/check_shards.py)
-proves equality for arbitrary integer vectors from the physical weights,
-with a specialization to finite BF16 inputs. The negative proof checks
-the 99 word differences, including one change of zero sign alone, and
-refutes universal equality. This is a local fault injection.
-
-See the [record format and CPU reproduction](docs/shards.md) for the
-exact arithmetic, trust assumptions, limits, three-process capture and
-320-window differential test. A replay needs only Lean and Python's
-standard library. Exit 0 means acceptance, 1 a proved refusal and 2 a
-malformed request, stale certificate or verification failure.
 
 ## Replay a real weight conversion offline
 

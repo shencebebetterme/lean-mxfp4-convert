@@ -1,22 +1,53 @@
 # Lean MXFP4 Conversion · MXFP4 权重转换
 
-[English](README.md) · [布局与命令行约定](docs/layout.md) · [真实权重实验记录](examples/gpt_oss.json) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+对照原始 MXFP4 检查点，核验 GPT-OSS 专家投影在重排、填充和分片后的结果。
 
-本项目把 GPT-OSS 专家层中交错存储的 MXFP4 gate/up 投影拆成两段，并按块重排
-缩放因子。也可以单独校验其他转换器生成的文件，逐字节核对 FP4 权重、E8M0
-缩放因子、BF16 偏置和填充区。
+[English](README.md) · [分片复验](#校验不等长的-bf16-分片) · [布局与命令行约定](docs/layout.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-**一次校验通过，可以推出所有有限 BF16 输入向量上的结论。** Lean 定理
-`accepted_bf16` 证明，每个专家、每对有效行的 gate 和 up 仿射输出都与原始
-投影相同，即使目标端额外的填充列乘上任意有限 BF16 值也成立。计算采用精确算术。
-校验器还会发现某些不改变数值的差异，例如把正零改成负零。
+> **192 个 BF16 权重编码中有 99 个发生了变化，全 1 输入测试仍然通过。**
 
-[张量并行载入校验](#校验不等长的-bf16-分片)还支持多个 rank 共用一个 MXFP4
-分组。它逐项核对转置后的 BF16 权重，以及 Gloo 归约前后的实测值。
+GPT-OSS 的 MXFP4 分片可能从高半字节开始。部署张量并行加载器前，可以先核对每个权重与源列是否对应。本例中，起点错开一列，全 1 输入下每个进程的部分和都没变，只激活列号 21 却让两行输出都变了。
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
+## 校验不等长的 BF16 分片
+
+在仓库根目录执行，需 Lean 4.35.0、Python 3.10+ 标准库和支持硬链接的文件系统。每份记录都包含源文件和三个进程的分片文件，离线复验无需下载模型或启动分布式环境。
+
+```sh
+lake build ModelConversion.Deploy
+out=$(mktemp -d)
+p=examples/shards
+python3 -S scripts/check_shards.py "$p/split.json" \
+  --write "$out/Proof.lean"
+python3 -S scripts/check_shards.py "$p/split.json" \
+  --verify "$out/Proof.lean"
+
+# 反例，预期退出码 1
+python3 -S scripts/check_shards.py "$p/misaligned.json" \
+  --write "$out/Failure.lean"
+```
+
+| GPT-OSS 20B 节选 | `word_mismatches` | `ones_changes` | `basis_changes` | 退出码 |
+|---|---:|---:|---:|---:|
+| [正确分片](examples/shards/split.json) | 0 | 0 | 0 | `0` |
+| [起点错位](examples/shards/misaligned.json) | **99** | 0 | **2** | `1` |
+
+最后一条命令写出拒绝证书，报告 `weight_mismatch`，位置为 `rank=1`、`local_k=0`、`global_k=21`。99 处差异中有 98 处改变数值，另 1 处只改变零的符号。退出码 `2` 表示输入、证书或复验错误。
+
+**哪些列错位了？** [测试加载器](scripts/capture_shards.py)有意将 `[21, 74)` 的激活值与 `[20, 73)` 的权重配对。rank 1 把列号 21 所在的高半字节读成了列号 20 所在的低半字节，首个系数从 −3/64 变成 +1/32。对解码后的分组做切片时，即使 `start % 32` 为奇数，也要保留这个偏移。
+
+**为什么两次的 `probes_match` 都为真？** [检查器](scripts/check_shards.py)能从各自的文件复算出对应的实测值。`ones_changes` 和 `basis_changes` 统计分片结果与源投影的输出差异数，输入分别为全 1 向量和仅在下标 21 取 1 的单位向量。
+
+三个 CPU 进程用 Safetensors 和 Transformers 分别载入并转置 21、53、22 列。只有 rank 0 加偏置，Gloo 对各段结果求和。
+
+[Lean](ModelConversion/Deploy.lean) 根据完整的列覆盖、逐项权重相等和偏置仅计一次，证明任意整数输入的结果都相同，并在精确算术下推广到有限 BF16 输入。故障样例中的单位向量则反驳了全输入等价性。证明信任文件提取、进程顺序及输入切片，范围不含一般浮点归约和 Gloo 内部实现。
+
+[第二个正例](examples/shards/alternate.json)让 rank 1 从列号 33 开始。[记录格式和复现说明](docs/shards.zh-CN.md)列出三进程采集方法、规模限制与 320 个区间的差分测试。
 
 ## Lean 证明了什么
+
+[打包转换](#离线复验真实权重样本)把 GPT-OSS 交错存储的 gate/up 行拆成两段，并按块重排缩放因子。检查器核对每个 FP4 半字节、E8M0 缩放码、BF16 偏置和填充字节，连零的符号改变也能发现。通过后，`accepted_bf16` 证明任意有限 BF16 输入下有效行的精确输出不变，新增填充列上的输入也可以取任意有限值。
+
+[真实权重实验记录](examples/gpt_oss.json) · [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-mxfp4-convert)
 
 | 模块 | 主要结论 |
 |---|---|
@@ -40,37 +71,6 @@
 目标布局由本项目定义，采用
 [NVIDIA 的 128 × 4 缩放因子分块方式](https://nvidia.github.io/cudnn-frontend/mxfp8-scale-factor-128x4-layout/)。
 完整厂商 ABI、GPU 执行、舍入累加、路由、激活函数和端到端模型等价性都在范围之外。
-
-## 校验不等长的 BF16 分片
-
-三个 CPU 进程从真实 GPT-OSS 投影中分别载入 21、53、22 列。各个 rank 通过
-Safetensors 读取覆盖本段的 MXFP4 分组，调用 Transformers 解码并转置，再和对应
-的输入片段相乘。只有 rank 0 加偏置。Gloo 负责把各段结果求和。
-
-在[故障记录](examples/shards/misaligned.json)中，我们把列号 21 的起点向下取整到
-所在字节的开头，**192 个 BF16 字中有 99 个改变**。全 1 输入下，两行输出和各
-rank 的部分和都与正常运行一致。改用第 21 个坐标上的单位向量，两行输出均改变。
-rank 1 首个系数应为 −3/64，实际读成了 +1/32。
-
-```sh
-lake build
-out=$(mktemp -d)
-p=examples/shards
-python3 -S scripts/check_shards.py "$p/split.json" --write "$out/Proof.lean"
-python3 -S scripts/check_shards.py "$p/split.json" --verify "$out/Proof.lean"
-# 预期返回 1，同时写出通过内核检查的拒绝证书
-python3 -S scripts/check_shards.py "$p/misaligned.json" --write "$out/Failure.lean"
-```
-
-[第二个正例](examples/shards/alternate.json)让 rank 1 从下一组内的列号 33 开始。
-每份请求都包含完整的四个 Safetensors 文件和两组探针。[离线校验器](scripts/check_shards.py)
-从物理权重推出任意整数输入下的等价性，并给出有限 BF16 输入的推论。反例证书
-核对全部 99 处差异，其中一处仅改变零的符号，还证明全输入等价性不成立。裁切错误
-由本地代码注入。
-
-[记录格式和复现说明](docs/shards.zh-CN.md)列出精确算术模型、信任边界、规模限制、
-三进程采集命令与 320 个区间的差分测试。复验只依赖 Lean 和 Python 标准库。
-退出码 0 表示接受，1 表示已证明拒绝，2 表示格式、证书匹配或工具错误。
 
 ## 离线复验真实权重样本
 
